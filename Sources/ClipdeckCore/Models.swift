@@ -1,0 +1,320 @@
+import Foundation
+
+public enum ClipKind: String, CaseIterable, Codable, Sendable {
+    case text
+    case code
+    case link
+    case color
+    case image
+    case file
+
+    public var displayName: String {
+        switch self {
+        case .text: return "Text"
+        case .code: return "Code"
+        case .link: return "Link"
+        case .color: return "Color"
+        case .image: return "Image"
+        case .file: return "File"
+        }
+    }
+
+    /// Low-saturation Nord Frost accent hex for each content type.
+    public var accentHex: String {
+        switch self {
+        case .link: return "#88C0D0"
+        case .code: return "#D08770"
+        case .file: return "#A3BE8C"
+        case .color: return "#EBCB8B"
+        case .image: return "#B48EAD"
+        case .text: return "#81A1C1"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .text: return "text.alignleft"
+        case .code: return "chevron.left.forwardslash.chevron.right"
+        case .link: return "link"
+        case .color: return "paintpalette"
+        case .image: return "photo"
+        case .file: return "doc"
+        }
+    }
+}
+
+public struct ClipItem: Identifiable, Equatable, Codable, Sendable {
+    public let id: String
+    public let kind: ClipKind
+    public let contentHash: String
+    public let textContent: String
+    public let title: String
+    public let subtitle: String
+    public let urlHost: String?
+    public let codeLanguage: String?
+    public let colorHex: String?
+    public let imagePath: String?
+    public let thumbnailPath: String?
+    public let filePaths: [String]
+    public var ocrText: String?
+    public let sourceAppName: String?
+    public let sourceBundleID: String?
+    public let byteSize: Int
+    public let createdAt: Date
+    public let updatedAt: Date
+    public let useCount: Int
+    public var pinboardIDs: [String]
+
+    public init(
+        id: String = UUID().uuidString,
+        kind: ClipKind,
+        contentHash: String,
+        textContent: String,
+        title: String,
+        subtitle: String = "",
+        urlHost: String? = nil,
+        codeLanguage: String? = nil,
+        colorHex: String? = nil,
+        imagePath: String? = nil,
+        thumbnailPath: String? = nil,
+        filePaths: [String] = [],
+        ocrText: String? = nil,
+        sourceAppName: String? = nil,
+        sourceBundleID: String? = nil,
+        byteSize: Int = 0,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        useCount: Int = 1,
+        pinboardIDs: [String] = []
+    ) {
+        self.id = id
+        self.kind = kind
+        self.contentHash = contentHash
+        self.textContent = textContent
+        self.title = title
+        self.subtitle = subtitle
+        self.urlHost = urlHost
+        self.codeLanguage = codeLanguage
+        self.colorHex = colorHex
+        self.imagePath = imagePath
+        self.thumbnailPath = thumbnailPath
+        self.filePaths = filePaths
+        self.ocrText = ocrText
+        self.sourceAppName = sourceAppName
+        self.sourceBundleID = sourceBundleID
+        self.byteSize = byteSize
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.useCount = useCount
+        self.pinboardIDs = pinboardIDs
+    }
+
+    public var isPinned: Bool {
+        !pinboardIDs.isEmpty
+    }
+
+    public var badgeLabel: String {
+        switch kind {
+        case .code:
+            if let lang = codeLanguage, !lang.isEmpty {
+                return "CODE · \(lang.uppercased())"
+            }
+            return "CODE"
+        default:
+            return kind.displayName.uppercased()
+        }
+    }
+
+    public var statsSummary: String {
+        switch kind {
+        case .image:
+            if !subtitle.isEmpty { return subtitle }
+            return Self.formatBytes(byteSize)
+        case .file:
+            if filePaths.count > 1 { return "\(filePaths.count) items" }
+            return Self.formatBytes(byteSize)
+        case .color:
+            return sourceAppName ?? "Color token"
+        case .link:
+            return urlHost ?? "URL"
+        case .code, .text:
+            let lines = textContent.split(separator: "\n", omittingEmptySubsequences: false).count
+            if lines > 1 {
+                return "\(lines) lines · \(textContent.count) chars"
+            }
+            return "\(textContent.count) chars"
+        }
+    }
+
+    public static func formatBytes(_ bytes: Int) -> String {
+        if bytes < 1024 { return "\(bytes) B" }
+        let kb = Double(bytes) / 1024.0
+        if kb < 1024 { return String(format: "%.1f KB", kb) }
+        return String(format: "%.1f MB", kb / 1024.0)
+    }
+
+    public static func relativeTime(from date: Date, now: Date = Date()) -> String {
+        let delta = max(0, Int(now.timeIntervalSince(date)))
+        if delta < 10 { return "now" }
+        if delta < 60 { return "\(delta)s" }
+        if delta < 3600 { return "\(delta / 60)m" }
+        if delta < 86400 { return "\(delta / 3600)h" }
+        return "\(delta / 86400)d"
+    }
+}
+
+public struct Pinboard: Identifiable, Equatable, Codable, Sendable {
+    public let id: String
+    public var name: String
+    public var colorHex: String
+    public var sortOrder: Int
+    public let createdAt: Date
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        colorHex: String = "#88C0D0",
+        sortOrder: Int = 0,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.colorHex = colorHex
+        self.sortOrder = sortOrder
+        self.createdAt = createdAt
+    }
+}
+
+public struct ClipQuery: Equatable, Sendable {
+    public var searchText: String
+    public var kind: ClipKind?
+    public var pinboardID: String?
+    public var limit: Int
+
+    public init(
+        searchText: String = "",
+        kind: ClipKind? = nil,
+        pinboardID: String? = nil,
+        limit: Int = 80
+    ) {
+        self.searchText = searchText
+        self.kind = kind
+        self.pinboardID = pinboardID
+        self.limit = limit
+    }
+}
+
+public struct ClipdeckSettings: Codable, Equatable, Sendable {
+    public var historyLimit: Int
+    public var ignoredBundleIDs: [String]
+    public var maskSecretsInPreview: Bool
+    public var pastePlainTextByDefault: Bool
+    public var launchAtLogin: Bool
+
+    public static let defaultsKey = "io.clipdeck.settings.v1"
+
+    public init(
+        historyLimit: Int = 500,
+        ignoredBundleIDs: [String] = PrivacyFilter.defaultIgnoredBundleIDs,
+        maskSecretsInPreview: Bool = true,
+        pastePlainTextByDefault: Bool = false,
+        launchAtLogin: Bool = false
+    ) {
+        self.historyLimit = max(50, min(5000, historyLimit))
+        self.ignoredBundleIDs = ignoredBundleIDs
+        self.maskSecretsInPreview = maskSecretsInPreview
+        self.pastePlainTextByDefault = pastePlainTextByDefault
+        self.launchAtLogin = launchAtLogin
+    }
+
+    public static func load(from defaults: UserDefaults = .standard) -> ClipdeckSettings {
+        guard let data = defaults.data(forKey: defaultsKey),
+              let decoded = try? JSONDecoder().decode(ClipdeckSettings.self, from: data) else {
+            return ClipdeckSettings()
+        }
+        return decoded
+    }
+
+    public func save(to defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(self) {
+            defaults.set(data, forKey: Self.defaultsKey)
+        }
+    }
+}
+
+public struct DrawerState: Equatable, Sendable {
+    public var isVisible: Bool = false
+    public var selectedIndex: Int = 0
+    public var itemsCount: Int = 0
+    public var activePinboardID: String? = nil
+    public var activeKindFilter: ClipKind? = nil
+    public var searchQuery: String = ""
+
+    public init() {}
+
+    public mutating func open() {
+        isVisible = true
+        selectedIndex = itemsCount > 0 ? min(max(selectedIndex, 0), itemsCount - 1) : 0
+    }
+
+    public mutating func close() {
+        isVisible = false
+    }
+
+    public mutating func setItemsCount(_ count: Int) {
+        itemsCount = max(0, count)
+        if itemsCount == 0 {
+            selectedIndex = 0
+        } else {
+            selectedIndex = min(max(selectedIndex, 0), itemsCount - 1)
+        }
+    }
+
+    @discardableResult
+    public mutating func moveSelection(delta: Int) -> Int {
+        guard itemsCount > 0 else {
+            selectedIndex = 0
+            return 0
+        }
+        selectedIndex = min(max(selectedIndex + delta, 0), itemsCount - 1)
+        return selectedIndex
+    }
+
+    public mutating func select(index: Int) {
+        guard itemsCount > 0 else {
+            selectedIndex = 0
+            return
+        }
+        selectedIndex = min(max(index, 0), itemsCount - 1)
+    }
+
+    public mutating func resetFilters() {
+        searchQuery = ""
+        activeKindFilter = nil
+        activePinboardID = nil
+        selectedIndex = 0
+    }
+}
+
+public enum ClipdeckPaths {
+    public static var appSupportDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        let dir = base.appendingPathComponent("Clipdeck", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    public static var databaseURL: URL {
+        if let override = ProcessInfo.processInfo.environment["CLIPDECK_DB_PATH"], !override.isEmpty {
+            return URL(fileURLWithPath: override)
+        }
+        return appSupportDirectory.appendingPathComponent("clipdeck.sqlite")
+    }
+
+    public static var mediaDirectory: URL {
+        let dir = appSupportDirectory.appendingPathComponent("Media", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+}

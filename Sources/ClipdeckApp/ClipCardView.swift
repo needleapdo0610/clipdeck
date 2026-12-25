@@ -1,0 +1,616 @@
+import AppKit
+import ClipdeckCore
+import QuartzCore
+
+public final class ClipCardView: FirstClickView {
+    public static let cardSize = NSSize(width: 236, height: 196)
+
+    public let item: ClipItem
+    public let index: Int
+    private let maskSecrets: Bool
+
+    private var isHovered = false
+    private var tracking: NSTrackingArea?
+    private let quickActionsStack = NSStackView()
+
+    public var isSelected: Bool = false {
+        didSet { updateBorderAndFill() }
+    }
+
+    public var onSelect: (() -> Void)?
+    public var onPaste: ((Bool) -> Void)?
+    public var onPreview: (() -> Void)?
+    public var onTransform: (() -> Void)?
+    public var onDelete: (() -> Void)?
+    public var onTogglePinboard: ((String) -> Void)?
+    public var pinboardsProvider: (() -> [Pinboard])?
+
+    public init(item: ClipItem, index: Int, isSelected: Bool, maskSecrets: Bool) {
+        self.item = item
+        self.index = index
+        self.isSelected = isSelected
+        self.maskSecrets = maskSecrets
+        super.init(frame: NSRect(origin: .zero, size: Self.cardSize))
+
+        wantsLayer = true
+        layer?.cornerRadius = 14
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 1.0
+        translatesAutoresizingMaskIntoConstraints = false
+
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: Self.cardSize.width),
+            heightAnchor.constraint(equalToConstant: Self.cardSize.height)
+        ])
+
+        buildLayout()
+        updateBorderAndFill()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    private func buildLayout() {
+        let accent = NordTheme.accent(for: item.kind)
+
+        // Header
+        let header = NSView()
+        header.translatesAutoresizingMaskIntoConstraints = false
+
+        let dot = NSView()
+        dot.wantsLayer = true
+        dot.layer?.backgroundColor = accent.cgColor
+        dot.layer?.cornerRadius = 3
+        dot.translatesAutoresizingMaskIntoConstraints = false
+
+        let badge = NSTextField(labelWithString: "")
+        badge.attributedStringValue = NordTheme.trackedMicroLabel(item.badgeLabel, color: accent.withAlphaComponent(0.92), size: 9.0)
+        badge.lineBreakMode = .byTruncatingTail
+        badge.translatesAutoresizingMaskIntoConstraints = false
+
+        let rightStack = NSStackView()
+        rightStack.orientation = .horizontal
+        rightStack.alignment = .centerY
+        rightStack.spacing = 5
+        rightStack.translatesAutoresizingMaskIntoConstraints = false
+
+        if let icon = MediaCache.shared.appIcon(bundleID: item.sourceBundleID) {
+            let iv = NSImageView(image: icon)
+            iv.imageScaling = .scaleProportionallyDown
+            iv.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                iv.widthAnchor.constraint(equalToConstant: 14),
+                iv.heightAnchor.constraint(equalToConstant: 14)
+            ])
+            rightStack.addArrangedSubview(iv)
+        }
+
+        let timeLabel = NSTextField(labelWithString: ClipItem.relativeTime(from: item.updatedAt))
+        timeLabel.font = NordTheme.monoFont(size: 9.5, weight: .regular)
+        timeLabel.textColor = NordTheme.mutedText
+        rightStack.addArrangedSubview(timeLabel)
+
+        if index < 9 {
+            let shortcutPill = FirstClickView()
+            shortcutPill.wantsLayer = true
+            shortcutPill.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+            shortcutPill.layer?.cornerRadius = 5
+            shortcutPill.layer?.borderWidth = 0.5
+            shortcutPill.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+            shortcutPill.translatesAutoresizingMaskIntoConstraints = false
+
+            let sc = NSTextField(labelWithString: "⌘\(index + 1)")
+            sc.font = NordTheme.monoFont(size: 9.0, weight: .medium)
+            sc.textColor = NordTheme.secondaryText
+            sc.translatesAutoresizingMaskIntoConstraints = false
+            shortcutPill.addSubview(sc)
+            NSLayoutConstraint.activate([
+                sc.leadingAnchor.constraint(equalTo: shortcutPill.leadingAnchor, constant: 4),
+                sc.trailingAnchor.constraint(equalTo: shortcutPill.trailingAnchor, constant: -4),
+                sc.topAnchor.constraint(equalTo: shortcutPill.topAnchor, constant: 1.5),
+                sc.bottomAnchor.constraint(equalTo: shortcutPill.bottomAnchor, constant: -1.5)
+            ])
+            rightStack.addArrangedSubview(shortcutPill)
+        }
+
+        header.addSubview(dot)
+        header.addSubview(badge)
+        header.addSubview(rightStack)
+
+        NSLayoutConstraint.activate([
+            header.heightAnchor.constraint(equalToConstant: 24),
+            dot.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            dot.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            dot.widthAnchor.constraint(equalToConstant: 6),
+            dot.heightAnchor.constraint(equalToConstant: 6),
+            badge.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 6),
+            badge.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            badge.trailingAnchor.constraint(lessThanOrEqualTo: rightStack.leadingAnchor, constant: -6),
+            rightStack.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+            rightStack.centerYAnchor.constraint(equalTo: header.centerYAnchor)
+        ])
+
+        let divider = NSView()
+        divider.wantsLayer = true
+        divider.layer?.backgroundColor = NordTheme.hairline.cgColor
+        divider.translatesAutoresizingMaskIntoConstraints = false
+
+        // Body
+        let body = buildBodyView()
+        body.translatesAutoresizingMaskIntoConstraints = false
+
+        // Footer
+        let footer = NSView()
+        footer.translatesAutoresizingMaskIntoConstraints = false
+
+        let statsLabel = NSTextField(labelWithString: item.statsSummary)
+        statsLabel.font = NordTheme.monoFont(size: 9.5, weight: .regular)
+        statsLabel.textColor = NordTheme.mutedText
+        statsLabel.lineBreakMode = .byTruncatingTail
+        statsLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        quickActionsStack.orientation = .horizontal
+        quickActionsStack.spacing = 4
+        quickActionsStack.alignment = .centerY
+        quickActionsStack.alphaValue = 0.0
+        quickActionsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let transformBtn = CircularGlassButton(symbolName: "wand.and.stars", size: 20, iconPointSize: 9.5, tooltip: "Transform (⌘K)")
+        transformBtn.onClick = { [weak self] in self?.onTransform?() }
+        let previewBtn = CircularGlassButton(symbolName: "eye", size: 20, iconPointSize: 9.5, tooltip: "Quick Preview (Space)")
+        previewBtn.onClick = { [weak self] in self?.onPreview?() }
+        quickActionsStack.addArrangedSubview(transformBtn)
+        quickActionsStack.addArrangedSubview(previewBtn)
+
+        footer.addSubview(statsLabel)
+        footer.addSubview(quickActionsStack)
+
+        if item.isPinned {
+            let pinIcon = NSImageView()
+            let cfg = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+            pinIcon.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "Pinned")?.withSymbolConfiguration(cfg)
+            pinIcon.contentTintColor = NordTheme.frostCyan
+            pinIcon.translatesAutoresizingMaskIntoConstraints = false
+            footer.addSubview(pinIcon)
+            NSLayoutConstraint.activate([
+                pinIcon.leadingAnchor.constraint(equalTo: footer.leadingAnchor),
+                pinIcon.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+                statsLabel.leadingAnchor.constraint(equalTo: pinIcon.trailingAnchor, constant: 4)
+            ])
+        } else {
+            statsLabel.leadingAnchor.constraint(equalTo: footer.leadingAnchor).isActive = true
+        }
+
+        NSLayoutConstraint.activate([
+            footer.heightAnchor.constraint(equalToConstant: 20),
+            statsLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            statsLabel.trailingAnchor.constraint(lessThanOrEqualTo: quickActionsStack.leadingAnchor, constant: -4),
+            quickActionsStack.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
+            quickActionsStack.centerYAnchor.constraint(equalTo: footer.centerYAnchor)
+        ])
+
+        addSubview(header)
+        addSubview(divider)
+        addSubview(body)
+        addSubview(footer)
+
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+
+            divider.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
+            divider.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            divider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            divider.heightAnchor.constraint(equalToConstant: 1),
+
+            body.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 8),
+            body.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            body.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            body.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -6),
+
+            footer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            footer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            footer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9)
+        ])
+    }
+
+    private func buildBodyView() -> NSView {
+        switch item.kind {
+        case .color:
+            return buildColorBody()
+        case .code:
+            return buildCodeBody()
+        case .link:
+            return buildLinkBody()
+        case .image:
+            return buildImageBody()
+        case .file:
+            return buildFileBody()
+        case .text:
+            return buildTextBody()
+        }
+    }
+
+    private func buildColorBody() -> NSView {
+        let container = NSView()
+        let swatch = NSView()
+        swatch.wantsLayer = true
+        swatch.layer?.cornerRadius = 9
+        swatch.layer?.cornerCurve = .continuous
+        swatch.layer?.borderWidth = 1
+        swatch.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        if let parsed = ColorParser.parse(item.textContent) {
+            swatch.layer?.backgroundColor = NSColor(
+                calibratedRed: parsed.red,
+                green: parsed.green,
+                blue: parsed.blue,
+                alpha: parsed.alpha
+            ).cgColor
+        } else {
+            swatch.layer?.backgroundColor = NordTheme.color(hex: item.colorHex ?? "#88C0D0").cgColor
+        }
+        swatch.translatesAutoresizingMaskIntoConstraints = false
+
+        let hexLabel = NSTextField(labelWithString: item.colorHex ?? item.title)
+        hexLabel.font = NordTheme.monoFont(size: 15, weight: .semibold)
+        hexLabel.textColor = NordTheme.primaryText
+        hexLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let rgbLabel = NSTextField(labelWithString: item.subtitle)
+        rgbLabel.font = NordTheme.monoFont(size: 10.5, weight: .regular)
+        rgbLabel.textColor = NordTheme.secondaryText
+        rgbLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        container.addSubview(swatch)
+        container.addSubview(hexLabel)
+        container.addSubview(rgbLabel)
+
+        NSLayoutConstraint.activate([
+            swatch.topAnchor.constraint(equalTo: container.topAnchor),
+            swatch.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            swatch.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            swatch.heightAnchor.constraint(equalToConstant: 72),
+
+            hexLabel.topAnchor.constraint(equalTo: swatch.bottomAnchor, constant: 8),
+            hexLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            hexLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+
+            rgbLabel.topAnchor.constraint(equalTo: hexLabel.bottomAnchor, constant: 2),
+            rgbLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            rgbLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor)
+        ])
+        return container
+    }
+
+    private func buildCodeBody() -> NSView {
+        let box = NSView()
+        box.wantsLayer = true
+        box.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.28).cgColor
+        box.layer?.cornerRadius = 9
+        box.layer?.cornerCurve = .continuous
+        box.layer?.borderWidth = 0.75
+        box.layer?.borderColor = NSColor.white.withAlphaComponent(0.08).cgColor
+
+        let rawPreview = maskSecrets ? SecretMasker.maskPreview(item.textContent).display : item.textContent
+        let snippet = String(rawPreview.prefix(380))
+        let label = NSTextField(wrappingLabelWithString: "")
+        label.attributedStringValue = NordTheme.highlightCode(snippet, fontSize: 10.2)
+        label.maximumNumberOfLines = 7
+        label.lineBreakMode = .byWordWrapping
+        label.cell?.wraps = true
+        label.cell?.isScrollable = false
+        label.cell?.truncatesLastVisibleLine = true
+        label.preferredMaxLayoutWidth = 196
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        box.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: box.topAnchor, constant: 7),
+            label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -8),
+            label.bottomAnchor.constraint(lessThanOrEqualTo: box.bottomAnchor, constant: -6)
+        ])
+        return box
+    }
+
+    private func buildLinkBody() -> NSView {
+        let container = NSView()
+
+        let hostPill = NSView()
+        hostPill.wantsLayer = true
+        hostPill.layer?.backgroundColor = NordTheme.frostCyan.withAlphaComponent(0.14).cgColor
+        hostPill.layer?.cornerRadius = 8
+        hostPill.layer?.borderWidth = 0.75
+        hostPill.layer?.borderColor = NordTheme.frostCyan.withAlphaComponent(0.30).cgColor
+        hostPill.translatesAutoresizingMaskIntoConstraints = false
+
+        let hostLabel = NSTextField(labelWithString: item.urlHost ?? item.title)
+        hostLabel.font = NordTheme.monoFont(size: 11, weight: .semibold)
+        hostLabel.textColor = NordTheme.frostCyan
+        hostLabel.lineBreakMode = .byTruncatingTail
+        hostLabel.translatesAutoresizingMaskIntoConstraints = false
+        hostPill.addSubview(hostLabel)
+
+        let urlLabel = NSTextField(wrappingLabelWithString: item.textContent)
+        urlLabel.font = NordTheme.monoFont(size: 10.5, weight: .regular)
+        urlLabel.textColor = NordTheme.primaryText.withAlphaComponent(0.84)
+        urlLabel.maximumNumberOfLines = 5
+        urlLabel.lineBreakMode = .byCharWrapping
+        urlLabel.cell?.wraps = true
+        urlLabel.cell?.isScrollable = false
+        urlLabel.cell?.truncatesLastVisibleLine = true
+        urlLabel.preferredMaxLayoutWidth = 212
+        urlLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        container.addSubview(hostPill)
+        container.addSubview(urlLabel)
+
+        NSLayoutConstraint.activate([
+            hostLabel.leadingAnchor.constraint(equalTo: hostPill.leadingAnchor, constant: 8),
+            hostLabel.trailingAnchor.constraint(equalTo: hostPill.trailingAnchor, constant: -8),
+            hostLabel.topAnchor.constraint(equalTo: hostPill.topAnchor, constant: 4),
+            hostLabel.bottomAnchor.constraint(equalTo: hostPill.bottomAnchor, constant: -4),
+
+            hostPill.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
+            hostPill.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            hostPill.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor),
+
+            urlLabel.topAnchor.constraint(equalTo: hostPill.bottomAnchor, constant: 10),
+            urlLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            urlLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            urlLabel.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor)
+        ])
+        return container
+    }
+
+    private func buildImageBody() -> NSView {
+        let container = NSView()
+        container.wantsLayer = true
+        container.layer?.cornerRadius = 9
+        container.layer?.cornerCurve = .continuous
+        container.layer?.masksToBounds = true
+        container.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
+        container.layer?.borderWidth = 0.75
+        container.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
+
+        let imgView = NSImageView()
+        imgView.imageScaling = .scaleProportionallyUpOrDown
+        imgView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(imgView)
+
+        NSLayoutConstraint.activate([
+            imgView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            imgView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            imgView.topAnchor.constraint(equalTo: container.topAnchor),
+            imgView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ])
+
+        if let path = item.thumbnailPath ?? item.imagePath {
+            if let cached = MediaCache.shared.cachedThumbnail(path: path) {
+                imgView.image = cached
+            } else {
+                MediaCache.shared.loadThumbnail(path: path) { [weak imgView] img in
+                    imgView?.image = img
+                }
+            }
+        }
+
+        if let ocr = item.ocrText, !ocr.isEmpty {
+            let pill = NSView()
+            pill.wantsLayer = true
+            pill.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
+            pill.layer?.cornerRadius = 6
+            pill.layer?.borderWidth = 0.5
+            pill.layer?.borderColor = NordTheme.lavender.withAlphaComponent(0.50).cgColor
+            pill.translatesAutoresizingMaskIntoConstraints = false
+
+            let lbl = NSTextField(labelWithString: "OCR")
+            lbl.font = NordTheme.monoFont(size: 8.5, weight: .bold)
+            lbl.textColor = NordTheme.lavender
+            lbl.translatesAutoresizingMaskIntoConstraints = false
+            pill.addSubview(lbl)
+            container.addSubview(pill)
+            NSLayoutConstraint.activate([
+                lbl.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 5),
+                lbl.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -5),
+                lbl.topAnchor.constraint(equalTo: pill.topAnchor, constant: 2),
+                lbl.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -2),
+                pill.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -6),
+                pill.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6)
+            ])
+        }
+        return container
+    }
+
+    private func buildFileBody() -> NSView {
+        let container = NSView()
+        let firstPath = item.filePaths.first ?? ""
+        let icon = firstPath.isEmpty ? NSImage(systemSymbolName: "doc", accessibilityDescription: nil) : NSWorkspace.shared.icon(forFile: firstPath)
+        let iv = NSImageView()
+        iv.image = icon
+        iv.imageScaling = .scaleProportionallyDown
+        iv.translatesAutoresizingMaskIntoConstraints = false
+
+        let nameLabel = NSTextField(wrappingLabelWithString: item.title)
+        nameLabel.font = NordTheme.sansFont(size: 12.5, weight: .semibold)
+        nameLabel.textColor = NordTheme.primaryText
+        nameLabel.maximumNumberOfLines = 2
+        nameLabel.lineBreakMode = .byTruncatingMiddle
+        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let pathLabel = NSTextField(wrappingLabelWithString: item.subtitle)
+        pathLabel.font = NordTheme.monoFont(size: 9.8, weight: .regular)
+        pathLabel.textColor = NordTheme.secondaryText
+        pathLabel.maximumNumberOfLines = 2
+        pathLabel.lineBreakMode = .byTruncatingHead
+        pathLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        container.addSubview(iv)
+        container.addSubview(nameLabel)
+        container.addSubview(pathLabel)
+
+        NSLayoutConstraint.activate([
+            iv.topAnchor.constraint(equalTo: container.topAnchor, constant: 4),
+            iv.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            iv.widthAnchor.constraint(equalToConstant: 36),
+            iv.heightAnchor.constraint(equalToConstant: 36),
+
+            nameLabel.topAnchor.constraint(equalTo: iv.bottomAnchor, constant: 10),
+            nameLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            nameLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+
+            pathLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 4),
+            pathLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            pathLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor)
+        ])
+        return container
+    }
+
+    private func buildTextBody() -> NSView {
+        let container = NSView()
+        let masked: (display: String, wasMasked: Bool) = maskSecrets ? SecretMasker.maskPreview(item.textContent) : (display: item.textContent, wasMasked: false)
+
+        let label = NSTextField(wrappingLabelWithString: String(masked.display.prefix(340)))
+        label.font = NordTheme.sansFont(size: 12.0, weight: .regular)
+        label.textColor = NordTheme.primaryText.withAlphaComponent(0.90)
+        label.maximumNumberOfLines = 6
+        label.lineBreakMode = .byWordWrapping
+        label.cell?.wraps = true
+        label.cell?.isScrollable = false
+        label.cell?.truncatesLastVisibleLine = true
+        label.preferredMaxLayoutWidth = 212
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        container.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
+            label.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            label.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            label.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor)
+        ])
+
+        if masked.wasMasked {
+            let badge = NSTextField(labelWithString: "MASKED")
+            badge.font = NordTheme.monoFont(size: 8.5, weight: .bold)
+            badge.textColor = NordTheme.amber
+            badge.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(badge)
+            NSLayoutConstraint.activate([
+                badge.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                badge.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+            ])
+        }
+        return container
+    }
+
+    // MARK: - Interaction
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    public override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateBorderAndFill()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.12
+            quickActionsStack.animator().alphaValue = 1.0
+        }
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateBorderAndFill()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.12
+            quickActionsStack.animator().alphaValue = 0.0
+        }
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        if event.clickCount >= 2 {
+            onPaste?(event.modifierFlags.contains(.shift))
+        } else {
+            if isSelected {
+                onPaste?(event.modifierFlags.contains(.shift))
+            } else {
+                onSelect?()
+            }
+        }
+    }
+
+    public override func rightMouseDown(with event: NSEvent) {
+        onSelect?()
+        let menu = NSMenu()
+        let pasteItem = NSMenuItem(title: "Paste", action: #selector(menuPaste), keyEquivalent: "")
+        pasteItem.target = self
+        menu.addItem(pasteItem)
+
+        let plainItem = NSMenuItem(title: "Paste as Plain Text", action: #selector(menuPastePlain), keyEquivalent: "")
+        plainItem.target = self
+        menu.addItem(plainItem)
+
+        menu.addItem(.separator())
+
+        let previewItem = NSMenuItem(title: "Quick Preview (Space)", action: #selector(menuPreview), keyEquivalent: "")
+        previewItem.target = self
+        menu.addItem(previewItem)
+
+        let transformItem = NSMenuItem(title: "Transform… (⌘K)", action: #selector(menuTransform), keyEquivalent: "")
+        transformItem.target = self
+        menu.addItem(transformItem)
+
+        let boards = pinboardsProvider?() ?? []
+        if !boards.isEmpty {
+            let sub = NSMenu()
+            for board in boards {
+                let mi = NSMenuItem(title: board.name, action: #selector(menuTogglePinboard(_:)), keyEquivalent: "")
+                mi.target = self
+                mi.representedObject = board.id
+                mi.state = item.pinboardIDs.contains(board.id) ? .on : .off
+                sub.addItem(mi)
+            }
+            let pinRoot = NSMenuItem(title: "Pinboards", action: nil, keyEquivalent: "")
+            pinRoot.submenu = sub
+            menu.addItem(pinRoot)
+        }
+
+        menu.addItem(.separator())
+        let delItem = NSMenuItem(title: "Delete", action: #selector(menuDelete), keyEquivalent: "")
+        delItem.target = self
+        menu.addItem(delItem)
+
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    @objc private func menuPaste() { onPaste?(false) }
+    @objc private func menuPastePlain() { onPaste?(true) }
+    @objc private func menuPreview() { onPreview?() }
+    @objc private func menuTransform() { onTransform?() }
+    @objc private func menuDelete() { onDelete?() }
+    @objc private func menuTogglePinboard(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? String {
+            onTogglePinboard?(id)
+        }
+    }
+
+    private func updateBorderAndFill() {
+        if isSelected {
+            layer?.backgroundColor = NordTheme.cardSelected.cgColor
+            layer?.borderColor = NordTheme.cardBorderSelected.cgColor
+            layer?.borderWidth = 1.4
+        } else if isHovered {
+            layer?.backgroundColor = NordTheme.cardHover.cgColor
+            layer?.borderColor = NordTheme.cardBorderHover.cgColor
+            layer?.borderWidth = 1.0
+        } else {
+            layer?.backgroundColor = NordTheme.cardIdle.cgColor
+            layer?.borderColor = NordTheme.cardBorderIdle.cgColor
+            layer?.borderWidth = 1.0
+        }
+    }
+}

@@ -1,0 +1,79 @@
+# Clipdeck
+
+A fast, local-first macOS horizontal clipboard drawer built with pure AppKit, Core Animation, SQLite FTS5, Apple Vision OCR, and a built-in read-only MCP server.
+
+## Highlights
+
+- **Bottom Horizontal Visual Drawer**: Non-activating floating panel anchored to whichever display holds the cursor, rendered with smoked Liquid Glass (NSGlassEffectView on macOS 26+ with dark HUD fallback) and a restrained Nord Frost palette.
+- **120Hz / 165Hz Interruptible Motion**: Pure GPU CALayer spring slide-in/out that respects macOS Reduce Motion.
+- **Type-Aware Cards**: Dedicated visual cards for syntax-highlighted code (JSON, Swift, TypeScript, Python, Rust, Go, SQL, Shell, HTML, CSS), live color swatches (hex/rgb/hsl), links, cached image thumbnails, files, and plain text.
+- **Millisecond Search + Offline Screenshot OCR**: SQLite3 WAL + FTS5 full-text search across clipboard text, titles, hosts, source apps, and offline Apple Vision OCR text (Traditional Chinese, Simplified Chinese, English).
+- **Pinboards**: Organize frequently used snippets, commands, and color tokens into permanent tabs that are never pruned by history limits.
+- **Developer Transforms (⌘K)**: Pretty-print/minify JSON, strip URL tracking parameters, URL encode/decode, Base64 encode/decode, whitespace normalization, and case conversions with live previews.
+- **Privacy First**: Automatically ignores concealed/transient pasteboard types (org.nspasteboard.ConcealedType, etc.) and password managers (1Password, Keychain Access, Bitwarden, KeePassXC, Dashlane, LastPass), with optional preview masking for API keys and Bearer tokens. Zero cloud sync, zero telemetry.
+- **Built-in Local MCP Server (clipdeck-mcp)**: Read-only stdio JSON-RPC 2.0 server so Claude Code or Codex can search recent clips and pinboards locally.
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| ⇧⌘V | Toggle Clipdeck drawer |
+| Type anything | Live filter clips and screenshot OCR text |
+| ← / → | Navigate cards |
+| ⏎ | Paste selected clip into previous app |
+| ⇧⏎ | Paste as plain text |
+| ⌘1 – ⌘9 | Direct paste one of the first 9 cards |
+| Space | Toggle Quick Preview sheet |
+| ⌘K | Open Transform & Paste popover |
+| ⌫ / ⌘⌫ | Delete selected clip |
+| Esc / Click outside | Dismiss immediately |
+
+## Build & Install
+
+Requirements: macOS 15+ (Liquid Glass uses NSGlassEffectView on macOS 26+), Apple Silicon or Intel, Swift 6 / Command Line Tools.
+
+\`\`\`bash
+# Run unit tests
+swift test --disable-sandbox
+
+# Build & install /Applications/Clipdeck.app (includes clipdeck-mcp)
+chmod +x build.sh
+./build.sh
+
+# Launch
+open /Applications/Clipdeck.app
+\`\`\`
+
+For direct auto-paste (⌘V injection into the previous app), grant Accessibility permission to Clipdeck in System Settings -> Privacy & Security -> Accessibility. Without Accessibility permission, Clipdeck still copies selected items to the system pasteboard cleanly.
+
+## Local MCP Setup (Claude Code / Codex)
+
+Add the bundled read-only clipdeck-mcp binary to your MCP client configuration:
+
+\`\`\`json
+{
+  "mcpServers": {
+    "clipdeck": {
+      "command": "/Applications/Clipdeck.app/Contents/MacOS/clipdeck-mcp"
+    }
+  }
+}
+\`\`\`
+
+Available read-only tools:
+- search_clipboard — Full-text search across history and screenshot OCR text
+- get_recent_clips — Fetch the most recent clipboard entries
+- list_pinboards — List user pinboards
+- get_pinboard_items — Retrieve clips saved in a pinboard
+
+## Clean-Room Acknowledgements
+
+Clipdeck is a clean-room implementation written from scratch under the MIT License. Its concepts and aesthetic direction were inspired by:
+
+- [p0deje/Maccy](https://github.com/p0deje/Maccy) (MIT) — macOS pasteboard monitoring, concealed-type privacy conventions, and non-activating paste ergonomics.
+- [hasanjafri/Mimer](https://github.com/hasanjafri/Mimer) (MIT) — developer-focused content classification, quick transforms, and secret preview masking ideas.
+- [Javis603/token-monitor](https://github.com/Javis603/token-monitor) — smoked glass surface aesthetic, restrained Nord Frost typography, and floating capsule tab design language.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
