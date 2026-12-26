@@ -149,6 +149,76 @@ public final class DatabaseStore: @unchecked Sendable {
             FOREIGN KEY (clip_id) REFERENCES clips(id) ON DELETE CASCADE
         );
         """)
+        try separatePinboardCopies()
+    }
+
+    private func columnExists(_ table: String, _ column: String) -> Bool {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(" + table + ");", -1, &stmt, nil) == SQLITE_OK else { return false }
+        defer { sqlite3_finalize(stmt) }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let name = sqlite3_column_text(stmt, 1), String(cString: name) == column { return true }
+        }
+        return false
+    }
+
+    /// Pinboard (group) items are independent copies (`in_history = 0`). Older databases linked the
+    /// history row itself, so give every such link its own copy. Existing rows and files are kept.
+    private func separatePinboardCopies() throws {
+        if !columnExists("clips", "in_history") {
+            try execute("ALTER TABLE clips ADD COLUMN in_history INTEGER NOT NULL DEFAULT 1;")
+        }
+        var links: [(pinboard: String, clip: String)] = []
+        var stmt: OpaquePointer?
+        let sql = "SELECT pi.pinboard_id, pi.clip_id FROM pinboard_items pi JOIN clips c ON c.id = pi.clip_id WHERE c.in_history = 1;"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw DatabaseError.prepareFailed(lastErrorMessage()) }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            links.append((String(cString: sqlite3_column_text(stmt, 0)), String(cString: sqlite3_column_text(stmt, 1))))
+        }
+        sqlite3_finalize(stmt)
+        guard !links.isEmpty else { return }
+        try execute("BEGIN IMMEDIATE;")
+        do {
+            for link in links {
+                let copyID = try copyClip(id: link.clip)
+                try run("UPDATE pinboard_items SET clip_id = ? WHERE pinboard_id = ? AND clip_id = ?;", [copyID, link.pinboard, link.clip])
+            }
+            try execute("COMMIT;")
+        } catch {
+            try? execute("ROLLBACK;")
+            throw error
+        }
+    }
+
+    /// Runs a statement with text bindings. Caller holds the lock.
+    private func run(_ sql: String, _ values: [String]) throws {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw DatabaseError.prepareFailed(lastErrorMessage()) }
+        defer { sqlite3_finalize(stmt) }
+        for (index, value) in values.enumerated() { sqlite3_bind_text(stmt, Int32(index + 1), value, -1, SQLITE_TRANSIENT) }
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw DatabaseError.stepFailed(lastErrorMessage()) }
+    }
+
+    private func scalarText(_ sql: String, _ values: [String]) throws -> String? {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw DatabaseError.prepareFailed(lastErrorMessage()) }
+        defer { sqlite3_finalize(stmt) }
+        for (index, value) in values.enumerated() { sqlite3_bind_text(stmt, Int32(index + 1), value, -1, SQLITE_TRANSIENT) }
+        guard sqlite3_step(stmt) == SQLITE_ROW, let text = sqlite3_column_text(stmt, 0) else { return nil }
+        return String(cString: text)
+    }
+
+    /// Inserts an independent pinboard copy of a clip. Media files are content-addressed and never deleted, so paths are shared safely.
+    private func copyClip(id: String) throws -> String {
+        let newID = UUID().uuidString
+        try run("""
+        INSERT INTO clips (id, kind, content_hash, text_content, title, subtitle, url_host, code_language, color_hex,
+            image_path, thumbnail_path, file_paths_json, ocr_text, source_app_name, source_bundle_id, byte_size, created_at, updated_at, use_count, in_history)
+        SELECT ?, kind, content_hash || ':pinboard:' || ?, text_content, title, subtitle, url_host, code_language, color_hex,
+            image_path, thumbnail_path, file_paths_json, ocr_text, source_app_name, source_bundle_id, byte_size, created_at, updated_at, use_count, 0
+        FROM clips WHERE id = ?;
+        """, [newID, newID, id])
+        return newID
     }
 
     public static func sha256Hex(_ data: Data) -> String {
@@ -309,6 +379,9 @@ public final class DatabaseStore: @unchecked Sendable {
             joins.append("JOIN pinboard_items ON pinboard_items.clip_id = clips.id")
             clauses.append("pinboard_items.pinboard_id = ?")
             bindings.append(pinboardID)
+        } else {
+            // History, All, and kind tabs never show the independent copies stored in pinboards.
+            clauses.append("clips.in_history = 1")
         }
 
         if let kind = query.kind {
@@ -380,7 +453,7 @@ public final class DatabaseStore: @unchecked Sendable {
     }
 
     public func clearUnpinned() throws {
-        try execute("DELETE FROM clips WHERE id NOT IN (SELECT DISTINCT clip_id FROM pinboard_items);")
+        try execute("DELETE FROM clips WHERE in_history = 1;")
     }
 
     /// Prunes unpinned clips beyond limit (most recent kept). Pinned clips are NEVER removed.
@@ -389,10 +462,10 @@ public final class DatabaseStore: @unchecked Sendable {
         defer { lock.unlock() }
         let sql = """
         DELETE FROM clips
-        WHERE id NOT IN (SELECT DISTINCT clip_id FROM pinboard_items)
+        WHERE in_history = 1
           AND id NOT IN (
               SELECT id FROM clips
-              WHERE id NOT IN (SELECT DISTINCT clip_id FROM pinboard_items)
+              WHERE in_history = 1
               ORDER BY updated_at DESC
               LIMIT ?
           );
@@ -412,7 +485,7 @@ public final class DatabaseStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM clips;", -1, &stmt, nil) == SQLITE_OK else {
+        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM clips WHERE in_history = 1;", -1, &stmt, nil) == SQLITE_OK else {
             throw DatabaseError.prepareFailed(lastErrorMessage())
         }
         defer { sqlite3_finalize(stmt) }
@@ -468,13 +541,9 @@ public final class DatabaseStore: @unchecked Sendable {
     public func deletePinboard(id: String) throws {
         lock.lock()
         defer { lock.unlock() }
-        // Unlink clips from this pinboard; the clips themselves stay in history.
-        var unlink: OpaquePointer?
-        if sqlite3_prepare_v2(db, "DELETE FROM pinboard_items WHERE pinboard_id = ?;", -1, &unlink, nil) == SQLITE_OK {
-            sqlite3_bind_text(unlink, 1, id, -1, SQLITE_TRANSIENT)
-            sqlite3_step(unlink)
-        }
-        sqlite3_finalize(unlink)
+        // Drop this pinboard's own copies; history and other pinboards are untouched.
+        try run("DELETE FROM clips WHERE in_history = 0 AND id IN (SELECT clip_id FROM pinboard_items WHERE pinboard_id = ?);", [id])
+        try run("DELETE FROM pinboard_items WHERE pinboard_id = ?;", [id])
         let sql = "DELETE FROM pinboards WHERE id = ?;"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
@@ -584,9 +653,19 @@ public final class DatabaseStore: @unchecked Sendable {
         return boards
     }
 
+    /// Stores an independent copy of the clip in the pinboard, so later edits or deletions of the
+    /// original (or of copies in other pinboards) never affect it. Adding the same content twice is a no-op.
     public func assign(clipID: String, toPinboard pinboardID: String) throws {
         lock.lock()
         defer { lock.unlock() }
+        guard let source = try getClip(id: clipID) else { return }
+        let filesJSON = (try? String(data: JSONEncoder().encode(source.filePaths), encoding: .utf8)) ?? "[]"
+        let duplicate = try scalarText("""
+        SELECT c.id FROM clips c JOIN pinboard_items pi ON pi.clip_id = c.id
+        WHERE pi.pinboard_id = ? AND c.kind = ? AND c.text_content = ? AND coalesce(c.image_path, '') = ? AND c.file_paths_json = ? LIMIT 1;
+        """, [pinboardID, source.kind.rawValue, source.textContent, source.imagePath ?? "", filesJSON])
+        if duplicate != nil { return }
+        let copyID = try copyClip(id: clipID)
         let sql = "INSERT OR IGNORE INTO pinboard_items (pinboard_id, clip_id, pinned_at) VALUES (?, ?, ?);"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
@@ -594,7 +673,7 @@ public final class DatabaseStore: @unchecked Sendable {
         }
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_text(stmt, 1, pinboardID, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 2, clipID, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, copyID, -1, SQLITE_TRANSIENT)
         sqlite3_bind_double(stmt, 3, Date().timeIntervalSince1970)
         guard sqlite3_step(stmt) == SQLITE_DONE else {
             throw DatabaseError.stepFailed(lastErrorMessage())
@@ -604,17 +683,8 @@ public final class DatabaseStore: @unchecked Sendable {
     public func remove(clipID: String, fromPinboard pinboardID: String) throws {
         lock.lock()
         defer { lock.unlock() }
-        let sql = "DELETE FROM pinboard_items WHERE pinboard_id = ? AND clip_id = ?;"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-            throw DatabaseError.prepareFailed(lastErrorMessage())
-        }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_text(stmt, 1, pinboardID, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 2, clipID, -1, SQLITE_TRANSIENT)
-        guard sqlite3_step(stmt) == SQLITE_DONE else {
-            throw DatabaseError.stepFailed(lastErrorMessage())
-        }
+        try run("DELETE FROM pinboard_items WHERE pinboard_id = ? AND clip_id = ?;", [pinboardID, clipID])
+        try run("DELETE FROM clips WHERE id = ? AND in_history = 0 AND id NOT IN (SELECT clip_id FROM pinboard_items);", [clipID])
     }
 
     public func pinboardIDs(forClip clipID: String) throws -> [String] {

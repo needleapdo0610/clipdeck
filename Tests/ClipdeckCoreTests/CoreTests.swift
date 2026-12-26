@@ -170,8 +170,9 @@ struct ClipdeckCoreTests {
 
         try store.pruneToLimit(1)
         let remaining = try store.fetchClips(query: ClipQuery(limit: 10))
-        #expect(remaining.count == 2)
-        #expect(remaining.contains(where: { $0.id == inserted1.id }))
+        // Pinboard items are independent copies, so pruning history may drop the original but never the pinboard copy.
+        #expect(remaining.count == 1)
+        #expect(try store.fetchClips(query: ClipQuery(pinboardID: board.id)).count == 1)
     }
 
     @Test("MCPServer handles initialize, tools/list, search_clipboard, list_pinboards, and errors")
