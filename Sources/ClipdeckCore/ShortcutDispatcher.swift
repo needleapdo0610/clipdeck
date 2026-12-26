@@ -3,6 +3,8 @@ import Foundation
 
 public enum DrawerShortcut: Equatable, Sendable {
     case paste
+    case copyClip
+    case openLink
     case pastePlain
     case quickPaste(Int)
     case preview
@@ -19,6 +21,7 @@ public enum DrawerShortcut: Equatable, Sendable {
 public struct ShortcutContext: Equatable, Sendable {
     public var searchIsEmpty: Bool
     public var searchIsEditing: Bool
+    public var searchHasSelection: Bool
     public var hasMarkedText: Bool
     public var previewVisible: Bool
     public var transformVisible: Bool
@@ -27,6 +30,7 @@ public struct ShortcutContext: Equatable, Sendable {
     public init(
         searchIsEmpty: Bool,
         searchIsEditing: Bool,
+        searchHasSelection: Bool = false,
         hasMarkedText: Bool = false,
         previewVisible: Bool = false,
         transformVisible: Bool = false,
@@ -34,6 +38,7 @@ public struct ShortcutContext: Equatable, Sendable {
     ) {
         self.searchIsEmpty = searchIsEmpty
         self.searchIsEditing = searchIsEditing
+        self.searchHasSelection = searchHasSelection
         self.hasMarkedText = hasMarkedText
         self.previewVisible = previewVisible
         self.transformVisible = transformVisible
@@ -68,6 +73,15 @@ public enum ShortcutDispatcher {
 
         if command && !shift, let index = digitKeyCodes.firstIndex(of: keyCode) {
             return .quickPaste(index)
+        }
+
+        if command && !shift && keyCode == 8 {
+            return context.searchHasSelection ? .none : .copyClip
+        }
+
+        // ⌘O (key code 31)
+        if command && !shift && keyCode == 31 {
+            return .openLink
         }
 
         if command && !shift && keyCode == 40 {

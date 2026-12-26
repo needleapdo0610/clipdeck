@@ -337,7 +337,24 @@ public final class CircularGlassButton: FirstClickView {
     private let iconView = NSImageView()
     private var isHovered = false
     private var tracking: NSTrackingArea?
+    private var feedbackGeneration = 0
+    private var originalImage: NSImage?
+    private var isShowingCopied = false
     public var onClick: (() -> Void)?
+
+    public func showCopied() {
+        feedbackGeneration += 1
+        isShowingCopied = true
+        let generation = feedbackGeneration
+        iconView.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Copied")?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
+        iconView.contentTintColor = .systemGreen
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, self.feedbackGeneration == generation else { return }
+            self.iconView.image = self.originalImage
+            self.isShowingCopied = false
+            self.updateStyle()
+        }
+    }
 
     public init(symbolName: String, size: CGFloat = 28, iconPointSize: CGFloat = 12, tooltip: String? = nil) {
         super.init(frame: .zero)
@@ -349,6 +366,7 @@ public final class CircularGlassButton: FirstClickView {
 
         let cfg = NSImage.SymbolConfiguration(pointSize: iconPointSize, weight: .medium)
         iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: tooltip)?.withSymbolConfiguration(cfg)
+        originalImage = iconView.image
         iconView.contentTintColor = NordTheme.secondaryText
         iconView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(iconView)
@@ -404,6 +422,7 @@ public final class CircularGlassButton: FirstClickView {
             layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
             iconView.contentTintColor = NordTheme.secondaryText
         }
+        if isShowingCopied { iconView.contentTintColor = .systemGreen }
     }
 }
 

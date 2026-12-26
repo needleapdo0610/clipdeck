@@ -12,12 +12,17 @@ public final class ClipCardView: FirstClickView {
     private var isHovered = false
     private var tracking: NSTrackingArea?
     private let quickActionsStack = NSStackView()
+    private let copyButton = CircularGlassButton(symbolName: "doc.on.doc", size: 20, iconPointSize: 9.5, tooltip: "Copy to clipboard")
+    private var copyFeedbackGeneration = 0
+    private var isShowingCopied = false
 
     public var isSelected: Bool = false {
         didSet { updateBorderAndFill() }
     }
 
     public var onSelect: (() -> Void)?
+    public var onCopy: (() -> Void)?
+    public var onOpen: (() -> Void)?
     public var onPaste: ((Bool) -> Void)?
     public var onPreview: (() -> Void)?
     public var onTransform: (() -> Void)?
@@ -63,16 +68,31 @@ public final class ClipCardView: FirstClickView {
         let header = NSView()
         header.translatesAutoresizingMaskIntoConstraints = false
 
-        let dot = NSView()
-        dot.wantsLayer = true
-        dot.layer?.backgroundColor = accent.cgColor
-        dot.layer?.cornerRadius = 3
-        dot.translatesAutoresizingMaskIntoConstraints = false
-
+        let badgePill = NSView()
+        badgePill.wantsLayer = true
+        badgePill.layer?.backgroundColor = accent.withAlphaComponent(0.14).cgColor
+        badgePill.layer?.cornerRadius = 6
+        badgePill.translatesAutoresizingMaskIntoConstraints = false
+        let badgeIcon = NSImageView()
+        badgeIcon.image = NSImage(systemSymbolName: item.badgeSymbolName, accessibilityDescription: nil)?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
+        badgeIcon.contentTintColor = accent
+        badgeIcon.translatesAutoresizingMaskIntoConstraints = false
         let badge = NSTextField(labelWithString: "")
         badge.attributedStringValue = NordTheme.trackedMicroLabel(item.isGIF ? "GIF" : item.badgeLabel, color: accent.withAlphaComponent(0.92), size: 9.0)
         badge.lineBreakMode = .byTruncatingTail
+        badge.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         badge.translatesAutoresizingMaskIntoConstraints = false
+        badgePill.addSubview(badgeIcon)
+        badgePill.addSubview(badge)
+        NSLayoutConstraint.activate([
+            badgeIcon.leadingAnchor.constraint(equalTo: badgePill.leadingAnchor, constant: 6),
+            badgeIcon.centerYAnchor.constraint(equalTo: badgePill.centerYAnchor),
+            badgeIcon.widthAnchor.constraint(equalToConstant: 12),
+            badge.leadingAnchor.constraint(equalTo: badgeIcon.trailingAnchor, constant: 4),
+            badge.trailingAnchor.constraint(equalTo: badgePill.trailingAnchor, constant: -6),
+            badge.topAnchor.constraint(equalTo: badgePill.topAnchor, constant: 3),
+            badge.bottomAnchor.constraint(equalTo: badgePill.bottomAnchor, constant: -3)
+        ])
 
         let rightStack = NSStackView()
         rightStack.orientation = .horizontal
@@ -119,8 +139,7 @@ public final class ClipCardView: FirstClickView {
             rightStack.addArrangedSubview(shortcutPill)
         }
 
-        header.addSubview(dot)
-        header.addSubview(badge)
+        header.addSubview(badgePill)
         header.addSubview(rightStack)
 
         var ocrPill: NSView?
@@ -143,7 +162,7 @@ public final class ClipCardView: FirstClickView {
                 lbl.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -5),
                 lbl.topAnchor.constraint(equalTo: pill.topAnchor, constant: 1),
                 lbl.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -1),
-                pill.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 6),
+                pill.leadingAnchor.constraint(equalTo: badgePill.trailingAnchor, constant: 6),
                 pill.centerYAnchor.constraint(equalTo: header.centerYAnchor),
                 pill.trailingAnchor.constraint(lessThanOrEqualTo: rightStack.leadingAnchor, constant: -6)
             ])
@@ -152,13 +171,9 @@ public final class ClipCardView: FirstClickView {
 
         NSLayoutConstraint.activate([
             header.heightAnchor.constraint(equalToConstant: 24),
-            dot.leadingAnchor.constraint(equalTo: header.leadingAnchor),
-            dot.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            dot.widthAnchor.constraint(equalToConstant: 6),
-            dot.heightAnchor.constraint(equalToConstant: 6),
-            badge.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 6),
-            badge.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            badge.trailingAnchor.constraint(lessThanOrEqualTo: (ocrPill ?? rightStack).leadingAnchor, constant: -6),
+            badgePill.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            badgePill.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            badgePill.trailingAnchor.constraint(lessThanOrEqualTo: (ocrPill ?? rightStack).leadingAnchor, constant: -6),
             rightStack.trailingAnchor.constraint(equalTo: header.trailingAnchor),
             rightStack.centerYAnchor.constraint(equalTo: header.centerYAnchor)
         ])
@@ -169,7 +184,35 @@ public final class ClipCardView: FirstClickView {
         divider.translatesAutoresizingMaskIntoConstraints = false
 
         // Body
-        let body = buildBodyView()
+        let contentBody = buildBodyView()
+        let body: NSView
+        if item.kind == .text || item.kind == .link || item.kind == .code {
+            let frame = NSView()
+            frame.wantsLayer = true
+            frame.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.16).cgColor
+            frame.layer?.cornerRadius = 9
+            let bar = NSView()
+            bar.wantsLayer = true
+            bar.layer?.backgroundColor = accent.withAlphaComponent(0.75).cgColor
+            bar.layer?.cornerRadius = 1.5
+            bar.translatesAutoresizingMaskIntoConstraints = false
+            contentBody.translatesAutoresizingMaskIntoConstraints = false
+            frame.addSubview(contentBody)
+            frame.addSubview(bar)
+            NSLayoutConstraint.activate([
+                bar.leadingAnchor.constraint(equalTo: frame.leadingAnchor, constant: 3),
+                bar.topAnchor.constraint(equalTo: frame.topAnchor, constant: 7),
+                bar.bottomAnchor.constraint(equalTo: frame.bottomAnchor, constant: -7),
+                bar.widthAnchor.constraint(equalToConstant: 3),
+                contentBody.leadingAnchor.constraint(equalTo: bar.trailingAnchor, constant: 7),
+                contentBody.trailingAnchor.constraint(equalTo: frame.trailingAnchor, constant: -6),
+                contentBody.topAnchor.constraint(equalTo: frame.topAnchor, constant: 6),
+                contentBody.bottomAnchor.constraint(equalTo: frame.bottomAnchor, constant: -6)
+            ])
+            body = frame
+        } else {
+            body = contentBody
+        }
         body.translatesAutoresizingMaskIntoConstraints = false
 
         // Footer
@@ -195,8 +238,15 @@ public final class ClipCardView: FirstClickView {
         transformBtn.onClick = { [weak self] in self?.onTransform?() }
         let previewBtn = CircularGlassButton(symbolName: "eye", size: 20, iconPointSize: 9.5, tooltip: "Quick Preview (Space)")
         previewBtn.onClick = { [weak self] in self?.onPreview?() }
+        copyButton.onClick = { [weak self] in self?.onCopy?() }
+        quickActionsStack.addArrangedSubview(copyButton)
         quickActionsStack.addArrangedSubview(transformBtn)
         quickActionsStack.addArrangedSubview(previewBtn)
+        if item.openableURL != nil {
+            let openBtn = CircularGlassButton(symbolName: "arrow.up.right.square", size: 20, iconPointSize: 9.5, tooltip: "Open in Browser (⌘O)")
+            openBtn.onClick = { [weak self] in self?.onOpen?() }
+            quickActionsStack.addArrangedSubview(openBtn)
+        }
 
         footer.addSubview(statsLabel)
         footer.addSubview(quickActionsStack)
@@ -534,6 +584,19 @@ public final class ClipCardView: FirstClickView {
         return container
     }
 
+    public func showCopied() {
+        copyFeedbackGeneration += 1
+        isShowingCopied = true
+        let generation = copyFeedbackGeneration
+        copyButton.showCopied()
+        quickActionsStack.alphaValue = 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, self.copyFeedbackGeneration == generation else { return }
+            self.isShowingCopied = false
+            if !self.isHovered { self.quickActionsStack.alphaValue = 0 }
+        }
+    }
+
     // MARK: - Interaction
 
     public override func updateTrackingAreas() {
@@ -558,7 +621,7 @@ public final class ClipCardView: FirstClickView {
         updateBorderAndFill()
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.12
-            quickActionsStack.animator().alphaValue = 0.0
+            if !isShowingCopied { quickActionsStack.animator().alphaValue = 0.0 }
         }
     }
 
@@ -617,6 +680,12 @@ public final class ClipCardView: FirstClickView {
         previewItem.target = self
         menu.addItem(previewItem)
 
+        if item.openableURL != nil {
+            let openItem = NSMenuItem(title: "Open in Browser (⌘O)", action: #selector(menuOpen), keyEquivalent: "")
+            openItem.target = self
+            menu.addItem(openItem)
+        }
+
         let transformItem = NSMenuItem(title: "Transform… (⌘K)", action: #selector(menuTransform), keyEquivalent: "")
         transformItem.target = self
         menu.addItem(transformItem)
@@ -647,6 +716,7 @@ public final class ClipCardView: FirstClickView {
     @objc private func menuPaste() { onPaste?(false) }
     @objc private func menuPastePlain() { onPaste?(true) }
     @objc private func menuPreview() { onPreview?() }
+    @objc private func menuOpen() { onOpen?() }
     @objc private func menuTransform() { onTransform?() }
     @objc private func menuDelete() { onDelete?() }
     @objc private func menuTogglePinboard(_ sender: NSMenuItem) {

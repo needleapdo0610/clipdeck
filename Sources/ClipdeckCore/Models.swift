@@ -113,6 +113,8 @@ public struct ClipItem: Identifiable, Equatable, Codable, Sendable {
         !pinboardIDs.isEmpty
     }
 
+    public var badgeSymbolName: String { isGIF ? "play.rectangle" : kind.symbolName }
+
     public var badgeLabel: String {
         switch kind {
         case .code:

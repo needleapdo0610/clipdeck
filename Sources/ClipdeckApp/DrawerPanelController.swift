@@ -493,9 +493,13 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         guard state.selectedIndex < clips.count else { return }
         let item = clips[state.selectedIndex]
         transformController.dismiss()
-        previewController.toggle(for: item, above: panel.frame) { [weak self] in
+        previewController.toggle(for: item, above: panel.frame, onOpen: item.openableURL == nil ? nil : { [weak self] in
+            self?.openLink(item)
+        }, onCopy: { [weak self] in
+            self?.copyItem(item)
+        }, onPaste: { [weak self] in
             self?.pasteItem(item, plainText: false)
-        }
+        })
     }
 
     private func rebuildPinboardTabs() {
@@ -608,6 +612,13 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             card.onSelect = { [weak self] in
                 self?.selectCard(at: idx)
             }
+            card.onOpen = item.openableURL == nil ? nil : { [weak self] in
+                self?.openLink(item)
+            }
+            card.onCopy = { [weak self, weak card] in
+                self?.copyItem(item)
+                card?.showCopied()
+            }
             card.onPaste = { [weak self] plain in
                 self?.pasteItem(item, plainText: plain)
             }
@@ -653,21 +664,29 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     // MARK: - Paste Execution
 
     private func pasteItem(_ item: ClipItem, plainText: Bool) {
+        copyItem(item, plainText: plainText || settingsProvider().pastePlainTextByDefault)
+        finishPasteIntoPreviousApp()
+    }
+
+    private func copyItem(_ item: ClipItem, plainText: Bool = false) {
         let pb = NSPasteboard.general
         monitor.suppressNextCapture()
         pb.clearContents()
 
-        let forcePlain = plainText || settingsProvider().pastePlainTextByDefault
-        if !forcePlain, item.kind == .image, item.imagePath != nil {
+        if !plainText, item.kind == .image, item.imagePath != nil {
             DragWriters.write(DragPayloadBuilder.payload(for: item), to: pb)
-        } else if !forcePlain, item.kind == .file, !item.filePaths.isEmpty {
+        } else if !plainText, item.kind == .file, !item.filePaths.isEmpty {
             let urls = item.filePaths.map { URL(fileURLWithPath: $0) as NSURL }
             pb.writeObjects(urls)
         } else {
             pb.setString(item.textContent, forType: .string)
         }
+    }
 
-        finishPasteIntoPreviousApp()
+    private func openLink(_ item: ClipItem) {
+        guard let url = item.openableURL else { return }
+        dismiss()
+        NSWorkspace.shared.open(url)
     }
 
     private func pasteString(_ text: String) {
@@ -710,6 +729,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         return ShortcutContext(
             searchIsEmpty: state.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             searchIsEditing: panel.firstResponder == searchField.currentEditor(),
+            searchHasSelection: panel.firstResponder === editor && (editor?.selectedRange().length ?? 0) > 0,
             hasMarkedText: editor?.hasMarkedText() ?? false,
             previewVisible: previewController.isVisible,
             transformVisible: transformController.isVisible,
@@ -745,6 +765,15 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             } else {
                 dismiss()
             }
+            return true
+        case .openLink:
+            guard state.selectedIndex < clips.count, clips[state.selectedIndex].openableURL != nil else { return false }
+            openLink(clips[state.selectedIndex])
+            return true
+        case .copyClip:
+            guard state.selectedIndex < clips.count else { return true }
+            copyItem(clips[state.selectedIndex])
+            cardViews[state.selectedIndex].showCopied()
             return true
         case .paste, .pastePlain:
             if transformController.isVisible && action == .paste {

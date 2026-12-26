@@ -9,15 +9,15 @@ public final class QuickPreviewPanelController {
     private var panel: NSPanel?
     public var isVisible: Bool { panel?.isVisible == true }
 
-    public func toggle(for item: ClipItem, above drawerFrame: NSRect, onPaste: @escaping () -> Void) {
+    public func toggle(for item: ClipItem, above drawerFrame: NSRect, onOpen: (() -> Void)? = nil, onCopy: @escaping () -> Void, onPaste: @escaping () -> Void) {
         if isVisible {
             dismiss()
             return
         }
-        show(for: item, above: drawerFrame, onPaste: onPaste)
+        show(for: item, above: drawerFrame, onOpen: onOpen, onCopy: onCopy, onPaste: onPaste)
     }
 
-    public func show(for item: ClipItem, above drawerFrame: NSRect, onPaste: @escaping () -> Void) {
+    public func show(for item: ClipItem, above drawerFrame: NSRect, onOpen: (() -> Void)? = nil, onCopy: @escaping () -> Void, onPaste: @escaping () -> Void) {
         dismiss()
         let image: NSImage?
         if item.kind == .image, let path = item.imagePath ?? item.thumbnailPath {
@@ -70,11 +70,45 @@ public final class QuickPreviewPanelController {
             onPaste()
         }
 
+        let copyBtn = CircularGlassButton(symbolName: "doc.on.doc", size: 24, iconPointSize: 10, tooltip: "Copy to clipboard")
+        let copiedLabel = NSTextField(labelWithString: "Copied")
+        copiedLabel.font = NordTheme.monoFont(size: 10)
+        copiedLabel.textColor = .systemGreen
+        copiedLabel.isHidden = true
+        copiedLabel.translatesAutoresizingMaskIntoConstraints = false
+        var copyGeneration = 0
+        copyBtn.onClick = { [weak copyBtn, weak copiedLabel] in
+            onCopy()
+            copyBtn?.showCopied()
+            copiedLabel?.isHidden = false
+            copyGeneration += 1
+            let generation = copyGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak copiedLabel] in
+                if copyGeneration == generation { copiedLabel?.isHidden = true }
+            }
+        }
+
         let closeBtn = CircularGlassButton(symbolName: "xmark", size: 24, iconPointSize: 10, tooltip: "Close (Esc)")
         closeBtn.onClick = { [weak self] in self?.dismiss() }
 
         content.addSubview(titleLbl)
         content.addSubview(pasteBtn)
+        content.addSubview(copyBtn)
+        content.addSubview(copiedLabel)
+        var copyTrailingAnchor = pasteBtn.leadingAnchor
+        if let onOpen {
+            let openBtn = CircularGlassButton(symbolName: "arrow.up.right.square", size: 24, iconPointSize: 10, tooltip: "Open in Browser (⌘O)")
+            openBtn.onClick = { [weak self] in
+                self?.dismiss()
+                onOpen()
+            }
+            content.addSubview(openBtn)
+            NSLayoutConstraint.activate([
+                openBtn.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor),
+                openBtn.trailingAnchor.constraint(equalTo: pasteBtn.leadingAnchor, constant: -8)
+            ])
+            copyTrailingAnchor = openBtn.leadingAnchor
+        }
         content.addSubview(closeBtn)
 
         let divider = NSView()
@@ -139,6 +173,11 @@ public final class QuickPreviewPanelController {
             closeBtn.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
             closeBtn.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
 
+            titleLbl.trailingAnchor.constraint(lessThanOrEqualTo: copiedLabel.leadingAnchor, constant: -8),
+            copiedLabel.centerYAnchor.constraint(equalTo: copyBtn.centerYAnchor),
+            copiedLabel.trailingAnchor.constraint(equalTo: copyBtn.leadingAnchor, constant: -5),
+            copyBtn.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor),
+            copyBtn.trailingAnchor.constraint(equalTo: copyTrailingAnchor, constant: -8),
             pasteBtn.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor),
             pasteBtn.trailingAnchor.constraint(equalTo: closeBtn.leadingAnchor, constant: -8),
 

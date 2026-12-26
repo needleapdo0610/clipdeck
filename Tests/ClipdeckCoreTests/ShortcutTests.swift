@@ -23,6 +23,23 @@ struct ShortcutDispatcherTests {
         }
     }
 
+    @Test("Command-C copies the clip unless search text is selected")
+    func copyKey() {
+        let selected = ShortcutContext(searchIsEmpty: false, searchIsEditing: true, searchHasSelection: true)
+        #expect(ShortcutDispatcher.action(keyCode: 8, command: true, shift: false, context: empty) == .copyClip)
+        #expect(ShortcutDispatcher.action(keyCode: 8, command: true, shift: false, context: typing) == .copyClip)
+        #expect(ShortcutDispatcher.action(keyCode: 8, command: true, shift: false, context: selected) == .none)
+        #expect(ShortcutDispatcher.action(keyCode: 36, command: false, shift: false, context: selected) == .paste)
+        #expect(ShortcutDispatcher.action(keyCode: 8, command: false, shift: false, context: empty) == .none)
+    }
+
+    @Test("Command-O opens the selected link")
+    func openLinkKey() {
+        #expect(ShortcutDispatcher.action(keyCode: 31, command: true, shift: false, context: empty) == .openLink)
+        #expect(ShortcutDispatcher.action(keyCode: 31, command: false, shift: false, context: empty) == .none)
+        #expect(ShortcutDispatcher.action(keyCode: 31, command: true, shift: true, context: empty) == .none)
+    }
+
     @Test("Command-K uses hardware key code 40")
     func transformKey() {
         #expect(ShortcutDispatcher.action(keyCode: 40, command: true, shift: false, context: empty) == .transform)
