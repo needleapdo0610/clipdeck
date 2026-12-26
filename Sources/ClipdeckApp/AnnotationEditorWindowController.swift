@@ -12,7 +12,7 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
     var document: AnnotationDocument { didSet { renderedImage = AnnotationRenderer.render(baseImage: image, document: document); needsDisplay = true } }
     private(set) var renderedImage: CGImage?
     var onColorChange: (() -> Void)?
-    var tool: AnnotationTool = .select
+    var tool: AnnotationTool = .arrow
     var color: AnnotationColor = .red { didSet { onColorChange?() } }
     var stroke: CGFloat = 3
     var zoom: CGFloat? = nil { didSet { needsDisplay = true } }
@@ -24,7 +24,8 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
     private var textOrigin: CGPoint?
     private var textField: NSTextField?
     override var acceptsFirstResponder: Bool { true }
-    init(image: CGImage) { self.image = image; document = AnnotationDocument(canvasSize: CGSize(width: image.width, height: image.height)); renderedImage = image; super.init(frame: .zero); wantsLayer = true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    init(image: CGImage) { self.image = image; document = AnnotationDocument(canvasSize: CGSize(width: image.width, height: image.height)); renderedImage = image; super.init(frame: .zero); wantsLayer = true; clipsToBounds = true }
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
     private var imageRect: CGRect {
         guard let renderedImage else { return .zero }
@@ -73,7 +74,7 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
         return image.cropping(to: CGRect(x: area.minX, y: CGFloat(image.height)-area.maxY, width: area.width, height: area.height))
     }
     override func draw(_ dirtyRect: NSRect) {
-        NSColor(calibratedWhite: 0.12, alpha: 1).setFill(); dirtyRect.fill()
+        NSColor(calibratedWhite: 0.12, alpha: 1).setFill(); bounds.fill()
         var displayed = renderedImage
         if let a = activeItem() {
             var preview = document; preview.addAnnotation(a)

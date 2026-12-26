@@ -45,9 +45,10 @@ final class RegionSelectorOverlay {
             let view = RegionSelectionView(frame: CGRect(origin: .zero, size: screen.frame.size), screen: screen, image: images[index])
             view.activate = { [weak panel, weak view] in guard let panel, let view, !panel.isKeyWindow else { return }; panel.makeKeyAndOrderFront(nil); panel.makeFirstResponder(view) }
             view.complete = { [weak self] rect in self?.finish(rect.map { Result(screen: screen, rect: $0, image: images[index]) }) }
-            panel.contentView = view; panels.append(panel); panel.orderFrontRegardless()
+            panel.contentView = view; panels.append(panel); panel.orderFrontRegardless(); panel.invalidateCursorRects(for: view)
         }
         NSApp.activate(ignoringOtherApps: true)
+        NSCursor.crosshair.set()
         let index = screens.firstIndex { $0.frame.contains(NSEvent.mouseLocation) } ?? 0
         panels[index].makeKeyAndOrderFront(nil); panels[index].makeFirstResponder(panels[index].contentView)
     }
@@ -75,9 +76,11 @@ private final class RegionSelectionView: NSView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
     override var acceptsFirstResponder: Bool { true }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
+    override func cursorUpdate(with event: NSEvent) { NSCursor.crosshair.set() }
     override func updateTrackingAreas() {
         if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        let area = NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
         addTrackingArea(area); tracking = area; super.updateTrackingAreas()
     }
     private func screenPoint(_ point: CGPoint) -> CGPoint { RegionSelectionMath.viewToScreen(point: point, viewportSize: bounds.size, zoomCenter: state.zoomCenter, zoom: state.zoom) }
