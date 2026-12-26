@@ -786,6 +786,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     }
 
     private func handleKeyEvent(_ event: NSEvent) -> Bool {
+        guard shouldHandleKey(event) else { return false }
         if handleShortcut(event) { return true }
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
@@ -882,10 +883,24 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         return false
     }
 
+    private func shouldHandleKey(_ event: NSEvent) -> Bool {
+        let responder = event.window?.firstResponder
+        let editor = searchField.currentEditor()
+        let isSearchEditor = responder === editor || ((responder as? NSTextView)?.delegate as AnyObject?) === searchField
+        let foreignTextInput = (responder is NSText || responder is NSTextField) && responder !== searchField && !isSearchEditor
+        return DrawerKeyGuard.shouldHandle(
+            eventWindowIsDrawer: event.window === panel,
+            modalActive: NSApp.modalWindow != nil,
+            drawerVisible: isVisible && panel.isVisible,
+            drawerIsKey: panel.isKeyWindow,
+            foreignTextInputFocused: foreignTextInput
+        )
+    }
+
     private func installMonitors() {
         removeMonitors()
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.isVisible else { return event }
+            guard let self, self.shouldHandleKey(event) else { return event }
             return self.handleShortcut(event) ? nil : event
         }
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
