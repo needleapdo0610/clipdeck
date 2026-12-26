@@ -123,6 +123,33 @@ public final class ClipCardView: FirstClickView {
         header.addSubview(badge)
         header.addSubview(rightStack)
 
+        var ocrPill: NSView?
+        if let ocr = item.ocrText, !ocr.isEmpty {
+            let pill = NSView()
+            pill.wantsLayer = true
+            pill.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
+            pill.layer?.cornerRadius = 6
+            pill.layer?.borderWidth = 0.5
+            pill.layer?.borderColor = NordTheme.lavender.withAlphaComponent(0.50).cgColor
+            pill.translatesAutoresizingMaskIntoConstraints = false
+            let lbl = NSTextField(labelWithString: "OCR")
+            lbl.font = NordTheme.monoFont(size: 8.5, weight: .bold)
+            lbl.textColor = NordTheme.lavender
+            lbl.translatesAutoresizingMaskIntoConstraints = false
+            pill.addSubview(lbl)
+            header.addSubview(pill)
+            NSLayoutConstraint.activate([
+                lbl.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 5),
+                lbl.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -5),
+                lbl.topAnchor.constraint(equalTo: pill.topAnchor, constant: 1),
+                lbl.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -1),
+                pill.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 6),
+                pill.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+                pill.trailingAnchor.constraint(lessThanOrEqualTo: rightStack.leadingAnchor, constant: -6)
+            ])
+            ocrPill = pill
+        }
+
         NSLayoutConstraint.activate([
             header.heightAnchor.constraint(equalToConstant: 24),
             dot.leadingAnchor.constraint(equalTo: header.leadingAnchor),
@@ -131,7 +158,7 @@ public final class ClipCardView: FirstClickView {
             dot.heightAnchor.constraint(equalToConstant: 6),
             badge.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: 6),
             badge.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            badge.trailingAnchor.constraint(lessThanOrEqualTo: rightStack.leadingAnchor, constant: -6),
+            badge.trailingAnchor.constraint(lessThanOrEqualTo: (ocrPill ?? rightStack).leadingAnchor, constant: -6),
             rightStack.trailingAnchor.constraint(equalTo: header.trailingAnchor),
             rightStack.centerYAnchor.constraint(equalTo: header.centerYAnchor)
         ])
@@ -153,6 +180,9 @@ public final class ClipCardView: FirstClickView {
         statsLabel.font = NordTheme.monoFont(size: 9.5, weight: .regular)
         statsLabel.textColor = NordTheme.mutedText
         statsLabel.lineBreakMode = .byTruncatingTail
+        statsLabel.cell?.truncatesLastVisibleLine = true
+        statsLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statsLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         statsLabel.translatesAutoresizingMaskIntoConstraints = false
 
         quickActionsStack.orientation = .horizontal
@@ -190,7 +220,7 @@ public final class ClipCardView: FirstClickView {
         NSLayoutConstraint.activate([
             footer.heightAnchor.constraint(equalToConstant: 20),
             statsLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
-            statsLabel.trailingAnchor.constraint(lessThanOrEqualTo: quickActionsStack.leadingAnchor, constant: -4),
+            statsLabel.trailingAnchor.constraint(lessThanOrEqualTo: quickActionsStack.leadingAnchor, constant: -8),
             quickActionsStack.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
             quickActionsStack.centerYAnchor.constraint(equalTo: footer.centerYAnchor)
         ])
@@ -444,30 +474,6 @@ public final class ClipCardView: FirstClickView {
             ])
         }
 
-        if let ocr = item.ocrText, !ocr.isEmpty {
-            let pill = NSView()
-            pill.wantsLayer = true
-            pill.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
-            pill.layer?.cornerRadius = 6
-            pill.layer?.borderWidth = 0.5
-            pill.layer?.borderColor = NordTheme.lavender.withAlphaComponent(0.50).cgColor
-            pill.translatesAutoresizingMaskIntoConstraints = false
-
-            let lbl = NSTextField(labelWithString: "OCR")
-            lbl.font = NordTheme.monoFont(size: 8.5, weight: .bold)
-            lbl.textColor = NordTheme.lavender
-            lbl.translatesAutoresizingMaskIntoConstraints = false
-            pill.addSubview(lbl)
-            container.addSubview(pill)
-            NSLayoutConstraint.activate([
-                lbl.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 5),
-                lbl.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -5),
-                lbl.topAnchor.constraint(equalTo: pill.topAnchor, constant: 2),
-                lbl.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -2),
-                pill.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: item.isGIF ? 46 : 6),
-                pill.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6)
-            ])
-        }
         return container
     }
 

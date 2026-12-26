@@ -37,6 +37,7 @@ final class PinboardEditorController: NSObject, NSTextFieldDelegate {
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         addField.placeholderString = "New pinboard"
+        addField.focusRingType = .none
         addField.font = NordTheme.sansFont(size: 12, weight: .regular)
         addField.delegate = self
         addField.translatesAutoresizingMaskIntoConstraints = false
@@ -109,6 +110,7 @@ final class PinboardEditorController: NSObject, NSTextFieldDelegate {
         let name = NSTextField(string: board.name)
         name.font = NordTheme.sansFont(size: 12, weight: .medium)
         name.isBordered = false
+        name.focusRingType = .none
         name.drawsBackground = false
         name.textColor = NordTheme.primaryText
         name.delegate = self
