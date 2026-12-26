@@ -450,30 +450,6 @@ public final class ClipCardView: FirstClickView {
             }
         }
 
-        if item.isGIF {
-            let pill = NSView()
-            pill.wantsLayer = true
-            pill.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
-            pill.layer?.cornerRadius = 6
-            pill.layer?.borderWidth = 0.5
-            pill.layer?.borderColor = NordTheme.lavender.withAlphaComponent(0.6).cgColor
-            pill.translatesAutoresizingMaskIntoConstraints = false
-            let lbl = NSTextField(labelWithString: "GIF")
-            lbl.font = NordTheme.monoFont(size: 8.5, weight: .bold)
-            lbl.textColor = NordTheme.lavender
-            lbl.translatesAutoresizingMaskIntoConstraints = false
-            pill.addSubview(lbl)
-            container.addSubview(pill)
-            NSLayoutConstraint.activate([
-                lbl.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 5),
-                lbl.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -5),
-                lbl.topAnchor.constraint(equalTo: pill.topAnchor, constant: 2),
-                lbl.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -2),
-                pill.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 6),
-                pill.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6)
-            ])
-        }
-
         return container
     }
 

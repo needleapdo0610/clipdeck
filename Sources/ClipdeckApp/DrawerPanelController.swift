@@ -704,7 +704,89 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         reloadData()
     }
 
+
+    private func shortcutContext() -> ShortcutContext {
+        let editor = searchField.currentEditor() as? NSTextView
+        return ShortcutContext(
+            searchIsEmpty: state.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            searchIsEditing: panel.firstResponder == searchField.currentEditor(),
+            hasMarkedText: editor?.hasMarkedText() ?? false,
+            previewVisible: previewController.isVisible,
+            transformVisible: transformController.isVisible,
+            cardSelectedForPreview: cardWantsPreviewOnSpace
+        )
+    }
+
+    private func handleShortcut(_ event: NSEvent) -> Bool {
+        if pinboardEditor.isShown && event.keyCode != 53 {
+            return false
+        }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let action = ShortcutDispatcher.action(
+            keyCode: event.keyCode,
+            command: flags.contains(.command),
+            shift: flags.contains(.shift),
+            option: flags.contains(.option),
+            control: flags.contains(.control),
+            context: shortcutContext()
+        )
+        switch action {
+        case .none:
+            return false
+        case .escape:
+            if pinboardEditor.isShown {
+                pinboardEditor.close()
+            } else if transformController.isVisible {
+                transformController.dismiss()
+            } else if previewController.isVisible {
+                previewController.dismiss()
+            } else if !state.searchQuery.isEmpty {
+                setSearchQuery("")
+            } else {
+                dismiss()
+            }
+            return true
+        case .paste, .pastePlain:
+            if transformController.isVisible && action == .paste {
+                transformController.applySelected()
+                return true
+            }
+            guard state.selectedIndex < clips.count else { return true }
+            pasteItem(clips[state.selectedIndex], plainText: action == .pastePlain)
+            return true
+        case .quickPaste(let index):
+            guard index < clips.count else { return true }
+            selectCard(at: index)
+            pasteItem(clips[index], plainText: false)
+            return true
+        case .preview:
+            togglePreviewForSelected()
+            return true
+        case .transform:
+            toggleTransformsForSelected()
+            return true
+        case .deleteClip:
+            guard state.selectedIndex < clips.count else { return true }
+            try? store.deleteClip(id: clips[state.selectedIndex].id)
+            reloadData()
+            return true
+        case .moveLeft:
+            selectCard(at: state.moveSelection(delta: -1))
+            return true
+        case .moveRight:
+            selectCard(at: state.moveSelection(delta: 1))
+            return true
+        case .transformUp:
+            transformController.moveSelection(delta: -1)
+            return true
+        case .transformDown:
+            transformController.moveSelection(delta: 1)
+            return true
+        }
+    }
+
     private func handleKeyEvent(_ event: NSEvent) -> Bool {
+        if handleShortcut(event) { return true }
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
         // Esc
@@ -804,17 +886,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         removeMonitors()
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.isVisible else { return event }
-            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            guard event.keyCode == 49, mods.isEmpty else { return event }
-            let queryEmpty = self.state.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let editingSearch = self.panel.firstResponder == self.searchField.currentEditor()
-            // Empty search, or focus is not in the search field: Space toggles Quick Preview.
-            // A non-empty query that is being edited keeps Space as a literal space.
-            if queryEmpty || !editingSearch || self.cardWantsPreviewOnSpace || self.previewController.isVisible {
-                self.togglePreviewForSelected()
-                return nil
-            }
-            return event
+            return self.handleShortcut(event) ? nil : event
         }
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             guard let self, self.isVisible, !self.isDraggingCard else { return }

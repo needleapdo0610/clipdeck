@@ -3,6 +3,10 @@ import ClipdeckCore
 
 public final class TransformPopoverController {
     private var panel: NSPanel?
+    private var rows: [TransformRowView] = []
+    private var outputs: [String] = []
+    private var selectedIndex = 0
+    private var onApply: ((String) -> Void)?
     public var isVisible: Bool { panel?.isVisible == true }
 
     public func toggle(for item: ClipItem, above drawerFrame: NSRect, onApply: @escaping (String) -> Void) {
@@ -17,6 +21,10 @@ public final class TransformPopoverController {
         dismiss()
         let transforms = TextTransforms.applicableTransforms(for: item.textContent)
         guard !transforms.isEmpty else { return }
+        rows = []
+        outputs = transforms.map(\.output)
+        selectedIndex = 0
+        self.onApply = onApply
 
         let width: CGFloat = 420
         let height: CGFloat = min(360, CGFloat(transforms.count) * 48 + 56)
@@ -67,6 +75,7 @@ public final class TransformPopoverController {
                 self?.dismiss()
                 onApply(entry.output)
             }
+            rows.append(row)
             stack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalToConstant: width - 24).isActive = true
         }
@@ -102,6 +111,27 @@ public final class TransformPopoverController {
 
         p.orderFront(nil)
         panel = p
+        refreshSelection()
+    }
+
+    public func moveSelection(delta: Int) {
+        guard !rows.isEmpty else { return }
+        selectedIndex = min(max(selectedIndex + delta, 0), rows.count - 1)
+        refreshSelection()
+    }
+
+    public func applySelected() {
+        guard outputs.indices.contains(selectedIndex) else { return }
+        let output = outputs[selectedIndex]
+        let apply = onApply
+        dismiss()
+        apply?(output)
+    }
+
+    private func refreshSelection() {
+        for (index, row) in rows.enumerated() {
+            row.setHighlighted(index == selectedIndex)
+        }
     }
 
     public func contains(_ point: NSPoint) -> Bool {
@@ -121,6 +151,12 @@ private final class FlippedDocumentView: NSView {
 
 private final class TransformRowView: FirstClickView {
     private var isHovered = false
+    private var isHighlighted = false
+
+    func setHighlighted(_ highlighted: Bool) {
+        isHighlighted = highlighted
+        updateStyle()
+    }
     private var tracking: NSTrackingArea?
     private let onClick: () -> Void
 
@@ -186,7 +222,7 @@ private final class TransformRowView: FirstClickView {
     }
 
     private func updateStyle() {
-        layer?.backgroundColor = (isHovered ? NordTheme.cardSelected : NordTheme.cardIdle).cgColor
-        layer?.borderColor = (isHovered ? NordTheme.cardBorderSelected : NordTheme.cardBorderIdle).cgColor
+        layer?.backgroundColor = ((isHovered || isHighlighted) ? NordTheme.cardSelected : NordTheme.cardIdle).cgColor
+        layer?.borderColor = ((isHovered || isHighlighted) ? NordTheme.cardBorderSelected : NordTheme.cardBorderIdle).cgColor
     }
 }
