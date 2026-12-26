@@ -411,7 +411,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         layer.add(fade, forKey: "drawerFadeIn")
     }
 
-    public func dismiss() {
+    public func dismiss(animated: Bool = true) {
         previewController.dismiss()
         transformController.dismiss()
         removeMonitors()
@@ -424,7 +424,10 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         isAnimatingOut = true
         panel.ignoresMouseEvents = true
 
-        guard let layer = glassView.layer, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+        guard animated, let layer = glassView.layer, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            glassView.layer?.removeAllAnimations()
+            glassView.layer?.transform = CATransform3DIdentity
+            glassView.layer?.opacity = 1.0
             panel.orderOut(nil)
             isAnimatingOut = false
             return

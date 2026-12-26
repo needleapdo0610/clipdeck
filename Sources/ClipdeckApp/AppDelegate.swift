@@ -149,8 +149,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func captureScrolling() { capture(4) }
     @objc private func captureOCR() { capture(5) }
     private func capture(_ id: UInt32) {
-        drawer.dismiss()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+        // Hide the drawer immediately so it is not frozen into the capture, then start without waiting.
+        drawer.dismiss(animated: false)
+        DispatchQueue.main.async { [weak self] in
             guard let manager = self?.captureManager else { return }
             switch id { case 2: manager.captureRegion(); case 3: manager.captureWindow(); case 4: manager.captureScrolling(); case 5: manager.captureOCR(); default: break }
         }

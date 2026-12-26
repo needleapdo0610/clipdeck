@@ -3,8 +3,11 @@ import ClipdeckCore
 
 private final class EditorWindow: NSWindow {
     var keyHandler: ((NSEvent) -> Bool)?
+    var copyHandler: (() -> Bool)?
     override func keyDown(with event: NSEvent) { if keyHandler?(event) != true { super.keyDown(with: event) } }
     override func performKeyEquivalent(with event: NSEvent) -> Bool { keyHandler?(event) == true || super.performKeyEquivalent(with: event) }
+    /// Menu routing (Edit > Copy) lands here when the canvas is the first responder.
+    @objc func copy(_ sender: Any?) { if copyHandler?() != true { nextResponder?.tryToPerform(#selector(NSText.copy(_:)), with: sender) } }
 }
 
 final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
@@ -34,6 +37,10 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
     private var textOrigin: CGPoint?
     private var textField: NSTextField?
     override var acceptsFirstResponder: Bool { true }
+    @objc func copy(_ sender: Any?) {
+        if (window as? EditorWindow)?.copyHandler?() == true { return }
+        (window?.firstResponder as? NSTextView)?.copy(sender)
+    }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     init(image: CGImage) { bases = [image]; document = AnnotationDocument(canvasSize: CGSize(width: image.width, height: image.height)); renderedImage = image; super.init(frame: .zero); wantsLayer = true; clipsToBounds = true }
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
@@ -512,14 +519,14 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
     private let onOCRText: (String) -> Void
     public static func show(image: CGImage, title: String? = nil, settings: @escaping () -> ScreenshotSettings, onCommitClip: @escaping (Data, String) -> Void, onOCRText: @escaping (String) -> Void) {
         let controller = AnnotationEditorWindowController(image: image, title: title, settings: settings, onCommitClip: onCommitClip, onOCRText: onOCRText)
-        open.append(controller); controller.showWindow(nil); NSApp.activate(ignoringOtherApps: true); controller.window?.makeKeyAndOrderFront(nil)
+        open.append(controller); controller.showWindow(nil); NSApp.activate(ignoringOtherApps: true); controller.window?.makeKeyAndOrderFront(nil); controller.window?.makeFirstResponder(controller.canvas)
     }
     private init(image: CGImage, title: String?, settings: @escaping () -> ScreenshotSettings, onCommitClip: @escaping (Data, String) -> Void, onOCRText: @escaping (String) -> Void) {
         canvas = AnnotationCanvasView(image: image); self.settings = settings; self.onCommitClip = onCommitClip; self.onOCRText = onOCRText
         let window = EditorWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 750), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         window.title = title ?? "Annotate Screenshot"; window.level = .floating; window.appearance = NSAppearance(named: .darkAqua); window.center()
         window.contentMinSize = NSSize(width: 900, height: 420)
-        super.init(window: window); window.delegate = self; window.keyHandler = { [weak self] in self?.handle($0) ?? false }; buildUI()
+        super.init(window: window); window.delegate = self; window.keyHandler = { [weak self] in self?.handle($0) ?? false }; window.copyHandler = { [weak self] in self?.performCopyShortcut() ?? false }; buildUI()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
     public func windowWillClose(_ notification: Notification) { Self.open.removeAll { $0 === self } }
@@ -712,6 +719,14 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         cutoutPill?.isHidden = true
     }
 
+    /// ⌘C: copies selected text while editing, otherwise copies the image (or pending cutout) and closes.
+    private func performCopyShortcut() -> Bool {
+        let action = EditorCopyCommand.action(isEditingText: canvas.isEditingText, selectedTextLength: canvas.selectedTextLength, hasCutout: pendingCutout != nil)
+        if action == .copySelectedText { return false }
+        if canvas.isEditingText { canvas.commitText(cancel: false) }
+        copyImage()
+        return true
+    }
     @objc private func copyImage() {
         if pendingCutout != nil { copyCutoutAndClose(); return }
         guard let image = rendered(), let data = AnnotationRenderer.encodePNG(image) else { return }
@@ -730,12 +745,9 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
     }
     private func handle(_ event: NSEvent) -> Bool {
         let key = event.charactersIgnoringModifiers?.lowercased() ?? "", command = event.modifierFlags.contains(.command)
-        if command && key == "c" {
-            let action = EditorCopyCommand.action(isEditingText: canvas.isEditingText, selectedTextLength: canvas.selectedTextLength, hasCutout: pendingCutout != nil)
-            if action == .copySelectedText { return false }
-            if canvas.isEditingText { canvas.commitText(cancel: false) }
-            copyImage()
-            return true
+        let flags = event.modifierFlags
+        if EditorCopyCommand.isCopyShortcut(keyCode: event.keyCode, charactersIgnoringModifiers: event.charactersIgnoringModifiers, command: command, shift: flags.contains(.shift), option: flags.contains(.option), control: flags.contains(.control)) {
+            return performCopyShortcut()
         }
         if window?.firstResponder is NSTextView { return false }
         defer { refreshChrome() }

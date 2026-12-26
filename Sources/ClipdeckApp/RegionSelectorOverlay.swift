@@ -1,6 +1,5 @@
 import AppKit
 import ClipdeckCore
-import ImageIO
 
 private final class RegionPanel: NSPanel { override var canBecomeKey: Bool { true } }
 
@@ -11,46 +10,58 @@ final class RegionSelectorOverlay {
     private var finished = false
     init(completion: @escaping (Result?) -> Void) { self.completion = completion }
 
+    private var screens: [NSScreen] = []
+    private var images: [CGImage?] = []
+    private var snapshotsReady = false
+    private var allowTransparent = false
+    private var pendingSelection: (index: Int, rect: CGRect)?
+    private var onSnapshotFailure: (() -> Void)?
+
+    /// Shows the selection overlay immediately, then freezes each display in memory behind it.
     func start(allowTransparent: Bool, onSnapshotFailure: @escaping () -> Void) {
         let screens = NSScreen.screens
         guard !screens.isEmpty else { onSnapshotFailure(); return }
-        let primaryHeight = screens[0].frame.maxY
-        let frames = screens.map(\.frame)
-        DispatchQueue.global(qos: .userInitiated).async {
-            let lock = NSLock()
-            var images = [CGImage?](repeating: nil, count: frames.count)
-            DispatchQueue.concurrentPerform(iterations: frames.count) { index in
-                let frame = frames[index]
-                let argument = "\(Int(frame.minX)),\(Int(primaryHeight - frame.maxY)),\(Int(frame.width)),\(Int(frame.height))"
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
-                defer { try? FileManager.default.removeItem(at: url) }
-                let task = Process(); task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); task.arguments = ["-x", "-R", argument, url.path]
-                do {
-                    try task.run(); task.waitUntilExit()
-                    guard task.terminationStatus == 0, let data = try? Data(contentsOf: url), !data.isEmpty, let source = CGImageSourceCreateWithData(data as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return }
-                    lock.lock(); images[index] = image; lock.unlock()
-                } catch { return }
-            }
-            DispatchQueue.main.async {
-                guard allowTransparent || images.allSatisfy({ $0 != nil }) else { onSnapshotFailure(); return }
-                self.show(screens: screens, images: images)
-            }
+        self.screens = screens; self.allowTransparent = allowTransparent; self.onSnapshotFailure = onSnapshotFailure
+        images = [CGImage?](repeating: nil, count: screens.count)
+        show(screens: screens)
+        let overlayWindows = Set(panels.map { CGWindowID($0.windowNumber) })
+        Task { @MainActor in
+            let captured = await ScreenSnapshot.capture(screens: screens, excludingWindowIDs: overlayWindows)
+            self.applySnapshots(captured)
         }
     }
-    private func show(screens: [NSScreen], images: [CGImage?]) {
+    private func show(screens: [NSScreen]) {
         for (index, screen) in screens.enumerated() {
             let panel = RegionPanel(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
             panel.level = .screenSaver; panel.isOpaque = false; panel.backgroundColor = .clear
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]; panel.acceptsMouseMovedEvents = true; panel.ignoresMouseEvents = false
-            let view = RegionSelectionView(frame: CGRect(origin: .zero, size: screen.frame.size), screen: screen, image: images[index])
+            let view = RegionSelectionView(frame: CGRect(origin: .zero, size: screen.frame.size), screen: screen, image: nil)
             view.activate = { [weak panel, weak view] in guard let panel, let view, !panel.isKeyWindow else { return }; panel.makeKeyAndOrderFront(nil); panel.makeFirstResponder(view) }
-            view.complete = { [weak self] rect in self?.finish(rect.map { Result(screen: screen, rect: $0, image: images[index]) }) }
+            view.complete = { [weak self] rect in self?.select(index: index, rect: rect) }
             panel.contentView = view; panels.append(panel); panel.orderFrontRegardless(); panel.invalidateCursorRects(for: view)
         }
         NSApp.activate(ignoringOtherApps: true)
         NSCursor.crosshair.set()
         let index = screens.firstIndex { $0.frame.contains(NSEvent.mouseLocation) } ?? 0
         panels[index].makeKeyAndOrderFront(nil); panels[index].makeFirstResponder(panels[index].contentView)
+    }
+    private func applySnapshots(_ captured: [CGImage?]) {
+        guard !finished else { return }
+        guard allowTransparent || captured.allSatisfy({ $0 != nil }) else {
+            let failure = onSnapshotFailure
+            finish(nil); failure?(); return
+        }
+        images = captured; snapshotsReady = true
+        for (panel, image) in zip(panels, captured) { (panel.contentView as? RegionSelectionView)?.setSnapshot(image) }
+        if let pending = pendingSelection { pendingSelection = nil; deliver(index: pending.index, rect: pending.rect) }
+    }
+    private func select(index: Int, rect: CGRect?) {
+        guard let rect else { finish(nil); return }
+        guard snapshotsReady || allowTransparent else { pendingSelection = (index, rect); return }
+        deliver(index: index, rect: rect)
+    }
+    private func deliver(index: Int, rect: CGRect) {
+        finish(Result(screen: screens[index], rect: rect, image: images[index]))
     }
     private func finish(_ result: Result?) {
         guard !finished else { return }; finished = true
@@ -60,7 +71,7 @@ final class RegionSelectorOverlay {
 
 private final class RegionSelectionView: NSView {
     let screen: NSScreen
-    let snapshot: CGImage?
+    private(set) var snapshot: CGImage?
     var state: RegionSelectionState
     var activate: (() -> Void)?
     var complete: ((CGRect?) -> Void)?
@@ -75,6 +86,7 @@ private final class RegionSelectionView: NSView {
         super.init(frame: frame)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+    func setSnapshot(_ image: CGImage?) { snapshot = image; needsDisplay = true }
     override var acceptsFirstResponder: Bool { true }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
     override func cursorUpdate(with event: NSEvent) { NSCursor.crosshair.set() }

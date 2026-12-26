@@ -99,6 +99,18 @@ private func subjectImage() -> CGImage {
     #expect(EditorCopyCommand.action(isEditingText: false, selectedTextLength: 0, hasCutout: true) == .copyCutoutAndClose)
 }
 
+@Test func commandCMatchesPhysicalCKeyForNonLatinInputSources() {
+    // Zhuyin reports "ㄏ" for the C key, so matching must fall back to key code 8.
+    #expect(EditorCopyCommand.isCopyShortcut(keyCode: 8, charactersIgnoringModifiers: "ㄏ", command: true))
+    #expect(EditorCopyCommand.isCopyShortcut(keyCode: 8, charactersIgnoringModifiers: "c", command: true))
+    #expect(EditorCopyCommand.isCopyShortcut(keyCode: 8, charactersIgnoringModifiers: "C", command: true))
+    #expect(EditorCopyCommand.isCopyShortcut(keyCode: 0, charactersIgnoringModifiers: "c", command: true))
+    #expect(!EditorCopyCommand.isCopyShortcut(keyCode: 8, charactersIgnoringModifiers: "ㄏ", command: false))
+    #expect(!EditorCopyCommand.isCopyShortcut(keyCode: 8, charactersIgnoringModifiers: "ㄏ", command: true, shift: true))
+    #expect(!EditorCopyCommand.isCopyShortcut(keyCode: 8, charactersIgnoringModifiers: "ㄏ", command: true, option: true))
+    #expect(!EditorCopyCommand.isCopyShortcut(keyCode: 9, charactersIgnoringModifiers: "v", command: true))
+}
+
 @Test func replacingBaseIsUndoable() {
     var doc = AnnotationDocument(canvasSize: CGSize(width: 40, height: 30))
     doc.addAnnotation(AnnotationItem(kind: .pen(points: [CGPoint(x: 1, y: 1), CGPoint(x: 4, y: 4)])))

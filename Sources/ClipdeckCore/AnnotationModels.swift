@@ -199,6 +199,12 @@ public enum EditorCopyAction: Equatable, Sendable {
 }
 
 public enum EditorCopyCommand {
+    /// Matches ⌘C by physical key code too, because Zhuyin/Pinyin input sources report characters such as "ㄏ" instead of "c".
+    public static func isCopyShortcut(keyCode: UInt16, charactersIgnoringModifiers: String?, command: Bool, shift: Bool = false, option: Bool = false, control: Bool = false) -> Bool {
+        guard command, !shift, !option, !control else { return false }
+        return keyCode == 8 || charactersIgnoringModifiers?.lowercased() == "c"
+    }
+
     public static func action(isEditingText: Bool, selectedTextLength: Int, hasCutout: Bool) -> EditorCopyAction {
         if isEditingText && selectedTextLength > 0 { return .copySelectedText }
         return hasCutout ? .copyCutoutAndClose : .copyImageAndClose
