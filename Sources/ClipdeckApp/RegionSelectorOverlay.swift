@@ -139,7 +139,9 @@ private final class RegionSelectionView: NSView {
     override func mouseUp(with event: NSEvent) {
         guard state.isDragging, let start = mouseDownView else { return }; state.finishDrag()
         let end = convert(event.locationInWindow, from: nil)
-        if hypot(end.x-start.x, end.y-start.y) > 4 { confirm() }; needsDisplay = true
+        // A plain click without a drag cancels the capture, like Esc.
+        if RegionSelectionMath.dragRelease(from: start, to: end) == .confirm { confirm() } else { complete?(nil) }
+        needsDisplay = true
     }
     private func confirm() { if let rect = state.selectionRect, rect.width > 2, rect.height > 2 { complete?(rect) } }
     override func keyDown(with event: NSEvent) {

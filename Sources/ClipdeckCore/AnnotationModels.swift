@@ -3,6 +3,8 @@ import CoreText
 import Foundation
 
 public enum AnnotationTool: String, CaseIterable, Codable, Sendable {
+    /// Tool selected when the annotation editor opens.
+    public static let editorDefault: AnnotationTool = .select
     case select, pan, arrow, line, rectangle, ellipse, pen, highlighter, spotlight, pixelate, blur, erase, text, counter, crop, ruler, eyedropper, mosaicBrush, cutout
     public var displayName: String {
         switch self {
@@ -213,11 +215,21 @@ public enum EditorCopyCommand {
     }
 }
 
-public enum EditorEscapeAction: Equatable { case cancelText, cancelCutout, closeWindow }
+public enum EditorEscapeAction: Equatable { case cancelText, cancelCutout, closeOCRPreview, closeWindow }
 public enum EditorEscapeCommand {
-    public static func action(isEditingText: Bool, hasCutout: Bool) -> EditorEscapeAction {
+    public static func action(isEditingText: Bool, hasCutout: Bool, ocrPreviewVisible: Bool = false) -> EditorEscapeAction {
         if isEditingText { return .cancelText }
-        return hasCutout ? .cancelCutout : .closeWindow
+        if hasCutout { return .cancelCutout }
+        return ocrPreviewVisible ? .closeOCRPreview : .closeWindow
+    }
+}
+
+public enum OCRPreviewCopy {
+    /// Returns the selected substring, or nil when the range is empty or out of bounds.
+    public static func selectedText(in text: String, range: NSRange) -> String? {
+        guard range.length > 0, range.location != NSNotFound, let swiftRange = Range(range, in: text) else { return nil }
+        let selected = String(text[swiftRange])
+        return selected.isEmpty ? nil : selected
     }
 }
 

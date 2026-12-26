@@ -57,6 +57,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         captureManager = ScreenshotCaptureManager(settings: { [weak self] in self?.settings.screenshot ?? ScreenshotSettings() }, saveClip: { [weak self] data, title in self?.saveImage(data, title: title) }, copyText: { [weak self] text in self?.copyOCR(text) })
         drawer.onCapture = { [weak self] id in self?.capture(id) }
+        captureManager.onWillOpenEditor = { [weak self] in self?.drawer.dismiss(animated: false) }
         drawer.onEditImage = { [weak self] item in self?.openAnnotationEditor(for: item) }
         drawer.onOCRImage = { [weak self] item in self?.runOCROnItem(item) }
         setupStatusItem()
@@ -149,8 +150,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func captureScrolling() { capture(4) }
     @objc private func captureOCR() { capture(5) }
     private func capture(_ id: UInt32) {
-        // Hide the drawer immediately so it is not frozen into the capture, then start without waiting.
-        drawer.dismiss(animated: false)
+        // Keep an open drawer on screen so it is part of the frozen frame and can be captured.
         DispatchQueue.main.async { [weak self] in
             guard let manager = self?.captureManager else { return }
             switch id { case 2: manager.captureRegion(); case 3: manager.captureWindow(); case 4: manager.captureScrolling(); case 5: manager.captureOCR(); default: break }
@@ -167,7 +167,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
         do { _ = try importer().importText(text, pinboardID: nil, sourceName: "Clipdeck"); try store.pruneToLimit(settings.historyLimit); if drawer.isVisible { drawer.reloadData() } }
         catch { NSLog("Clipdeck could not save OCR text: %@", error.localizedDescription) }
-        FloatingToast.show("Copied OCR text (\(text.count) chars)")
+        FloatingToast.show("Copied text")
     }
     private func openAnnotationEditor(for item: ClipItem) {
         guard let path = item.imagePath, let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { FloatingToast.show("Could not open image"); return }

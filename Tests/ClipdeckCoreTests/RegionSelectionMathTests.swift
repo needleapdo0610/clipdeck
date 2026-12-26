@@ -44,4 +44,12 @@ import Testing
         #expect(RegionSelectionMath.cropPixelRect(selectionInPoints: CGRect(x: 10, y: 20, width: 30, height: 40), screenSizeInPoints: size, imagePixelSize: CGSize(width: 400, height: 200)) == CGRect(x: 20, y: 80, width: 60, height: 80))
         #expect(RegionSelectionMath.cropPixelRect(selectionInPoints: CGRect(x: -10, y: 80, width: 30, height: 40), screenSizeInPoints: size, imagePixelSize: CGSize(width: 400, height: 200)) == CGRect(x: 0, y: 0, width: 40, height: 40))
     }
+    @Test func plainClickCancelsAndDragConfirms() {
+        let start = CGPoint(x: 50, y: 50)
+        #expect(RegionSelectionMath.dragRelease(from: start, to: start) == .cancel)
+        #expect(RegionSelectionMath.dragRelease(from: start, to: CGPoint(x: 52, y: 51)) == .cancel)
+        #expect(RegionSelectionMath.dragRelease(from: start, to: CGPoint(x: 54, y: 50)) == .cancel)
+        #expect(RegionSelectionMath.dragRelease(from: start, to: CGPoint(x: 55, y: 50)) == .confirm)
+        #expect(RegionSelectionMath.dragRelease(from: start, to: CGPoint(x: 10, y: 90)) == .confirm)
+    }
 }

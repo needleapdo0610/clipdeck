@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import ClipdeckCore
 
@@ -33,3 +34,19 @@ import Testing
     #expect(AnnotationTool.select.shortcutHint == "V")
     #expect(AnnotationTool.pan.shortcutHint == "H")
 }
+
+@Test func editorOpensWithSelectTool() {
+        #expect(AnnotationTool.editorDefault == .select)
+    }
+    @Test func escapeClosesOCRPreviewBeforeWindow() {
+        #expect(EditorEscapeCommand.action(isEditingText: false, hasCutout: false, ocrPreviewVisible: true) == .closeOCRPreview)
+        #expect(EditorEscapeCommand.action(isEditingText: false, hasCutout: true, ocrPreviewVisible: true) == .cancelCutout)
+        #expect(EditorEscapeCommand.action(isEditingText: false, hasCutout: false, ocrPreviewVisible: false) == .closeWindow)
+    }
+    @Test func ocrPreviewPartialCopy() {
+        let text = "Hello 世界\nSecond line"
+        #expect(OCRPreviewCopy.selectedText(in: text, range: NSRange(location: 6, length: 2)) == "世界")
+        #expect(OCRPreviewCopy.selectedText(in: text, range: NSRange(location: 0, length: 5)) == "Hello")
+        #expect(OCRPreviewCopy.selectedText(in: text, range: NSRange(location: 3, length: 0)) == nil)
+        #expect(OCRPreviewCopy.selectedText(in: text, range: NSRange(location: 4, length: 99)) == nil)
+    }

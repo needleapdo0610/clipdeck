@@ -56,3 +56,12 @@ public struct RegionSelectionState: Equatable, Sendable {
     public var selectionRect: CGRect? { guard let a = anchorPoint, let b = activePoint else { return nil }; return CGRect(x: min(a.x,b.x), y: min(a.y,b.y), width: abs(a.x-b.x), height: abs(a.y-b.y)) }
     public func pixelDimensions(scaleFactor: CGFloat) -> (width: Int, height: Int) { guard let rect = selectionRect else { return (0, 0) }; return (Int((rect.width * scaleFactor).rounded()), Int((rect.height * scaleFactor).rounded())) }
 }
+
+public enum RegionDragRelease: Equatable, Sendable { case confirm, cancel }
+
+extension RegionSelectionMath {
+    /// A drag confirms the selection; a plain click (movement within `clickThreshold` points) cancels capture, like Esc.
+    public static func dragRelease(from start: CGPoint, to end: CGPoint, clickThreshold: CGFloat = 4) -> RegionDragRelease {
+        hypot(end.x - start.x, end.y - start.y) > clickThreshold ? .confirm : .cancel
+    }
+}

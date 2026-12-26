@@ -32,7 +32,7 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
     private var textCancelled = false
     private(set) var renderedImage: CGImage?
     var onColorChange: (() -> Void)?
-    var tool: AnnotationTool = .arrow { didSet { window?.invalidateCursorRects(for: self); needsDisplay = true } }
+    var tool: AnnotationTool = AnnotationTool.editorDefault { didSet { window?.invalidateCursorRects(for: self); needsDisplay = true } }
     var temporaryPan = false { didSet { window?.invalidateCursorRects(for: self); needsDisplay = true } }
     private var isPanning: Bool { tool == .pan || temporaryPan }
     private var panOffset = CGPoint.zero
@@ -572,7 +572,7 @@ private func makeLabel(_ size: CGFloat, color: NSColor) -> NSTextField {
     return label
 }
 
-public final class AnnotationEditorWindowController: NSWindowController, NSWindowDelegate {
+public final class AnnotationEditorWindowController: NSWindowController, NSWindowDelegate, NSTextViewDelegate {
     private static var open: [AnnotationEditorWindowController] = []
     private static let toolSymbols: [AnnotationTool: String] = [
         .select: "cursorarrow", .pan: "hand.raised", .arrow: "arrow.up.right", .rectangle: "rectangle", .ellipse: "circle", .line: "line.diagonal",
@@ -600,6 +600,15 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
     private let settings: () -> ScreenshotSettings
     private let onCommitClip: (Data, String) -> Void
     private let onOCRText: (String) -> Void
+    private var ocrPanel: NSView?
+    private var ocrTextView: NSTextView?
+    private var ocrCopySelectedButton: EditorBarButton?
+    private var ocrCopyAllButton: EditorBarButton?
+    private var ocrStatusLabel: NSTextField?
+    private var canvasTrailing: NSLayoutConstraint?
+    private var ocrRequestID = 0
+    private var ocrHasText = false
+    private var ocrPanelVisible: Bool { ocrPanel.map { !$0.isHidden } ?? false }
     public static func show(image: CGImage, title: String? = nil, settings: @escaping () -> ScreenshotSettings, onCommitClip: @escaping (Data, String) -> Void, onOCRText: @escaping (String) -> Void) {
         let controller = AnnotationEditorWindowController(image: image, title: title, settings: settings, onCommitClip: onCommitClip, onOCRText: onOCRText)
         open.append(controller); controller.showWindow(nil); NSApp.activate(ignoringOtherApps: true); controller.window?.makeKeyAndOrderFront(nil); controller.window?.makeFirstResponder(controller.canvas)
@@ -678,6 +687,8 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         bottomBar.addSubview(hintLabel); bottomBar.addSubview(status)
 
         for view in [topBar, canvas, bottomBar] as [NSView] { canvas.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
+        installOCRPanel(in: root, topBar: topBar, bottomBar: bottomBar)
+        canvasTrailing = canvas.trailingAnchor.constraint(equalTo: root.trailingAnchor)
         NSLayoutConstraint.activate([
             topBar.topAnchor.constraint(equalTo: root.topAnchor), topBar.leadingAnchor.constraint(equalTo: root.leadingAnchor), topBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             row1.topAnchor.constraint(equalTo: topBar.topAnchor, constant: 6), row1.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 12), row1.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -12),
@@ -689,7 +700,7 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
             actions.leadingAnchor.constraint(greaterThanOrEqualTo: tools.trailingAnchor, constant: 12),
             row2.topAnchor.constraint(equalTo: row1.bottomAnchor, constant: 4), row2.centerXAnchor.constraint(equalTo: topBar.centerXAnchor),
             row2.heightAnchor.constraint(equalToConstant: 28), row2.bottomAnchor.constraint(equalTo: topBar.bottomAnchor, constant: -6),
-            canvas.topAnchor.constraint(equalTo: topBar.bottomAnchor), canvas.leadingAnchor.constraint(equalTo: root.leadingAnchor), canvas.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            canvas.topAnchor.constraint(equalTo: topBar.bottomAnchor), canvas.leadingAnchor.constraint(equalTo: root.leadingAnchor), canvasTrailing!,
             bottomBar.topAnchor.constraint(equalTo: canvas.bottomAnchor), bottomBar.leadingAnchor.constraint(equalTo: root.leadingAnchor), bottomBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             bottomBar.bottomAnchor.constraint(equalTo: root.bottomAnchor), bottomBar.heightAnchor.constraint(equalToConstant: 26),
             hintLabel.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor, constant: 12), hintLabel.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
@@ -849,8 +860,102 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         cutoutPill?.isHidden = true; updateCutoutBanner()
     }
 
+
+    // MARK: - OCR preview
+
+    private func installOCRPanel(in root: NSView, topBar: NSView, bottomBar: NSView) {
+        let panel = BarBackgroundView(color: EditorPalette.bar)
+        panel.translatesAutoresizingMaskIntoConstraints = false; panel.isHidden = true
+        let title = makeLabel(13, color: EditorPalette.text); title.stringValue = "Recognized Text"; title.font = .systemFont(ofSize: 13, weight: .semibold)
+        let status = makeLabel(11, color: EditorPalette.text.withAlphaComponent(0.6)); status.stringValue = "Select any part to copy just that text."
+        let scroll = NSScrollView(); scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.drawsBackground = true; scroll.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 1)
+        scroll.hasVerticalScroller = true; scroll.scrollerStyle = .overlay; scroll.borderType = .noBorder
+        scroll.wantsLayer = true; scroll.layer?.cornerRadius = 8
+        let text = NSTextView()
+        text.isEditable = true; text.isSelectable = true; text.isRichText = false; text.allowsUndo = true
+        text.drawsBackground = false; text.font = .systemFont(ofSize: 13); text.textColor = EditorPalette.text
+        text.insertionPointColor = EditorPalette.text; text.textContainerInset = NSSize(width: 8, height: 8)
+        text.isVerticallyResizable = true; text.isHorizontallyResizable = false; text.autoresizingMask = [.width]
+        text.textContainer?.widthTracksTextView = true; text.delegate = self
+        scroll.documentView = text
+        let selected = EditorBarButton(style: .labeled, title: "Copy Selected", target: self, action: #selector(copySelectedOCRText))
+        let all = EditorBarButton(style: .primary, title: "Copy All", target: self, action: #selector(copyAllOCRText))
+        let close = EditorBarButton(style: .labeled, title: "Close", target: self, action: #selector(closeOCRPanel))
+        selected.toolTip = "Copy the highlighted text (Cmd+C)"; all.toolTip = "Copy all recognized text"; close.toolTip = "Close this panel (Esc)"
+        let buttons = makeRow(spacing: 6)
+        for view in [close, selected, all] as [NSView] { buttons.addArrangedSubview(view) }
+        for view in [title, status, scroll, buttons] as [NSView] { panel.addSubview(view) }
+        root.addSubview(panel)
+        NSLayoutConstraint.activate([
+            panel.topAnchor.constraint(equalTo: topBar.bottomAnchor), panel.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
+            panel.trailingAnchor.constraint(equalTo: root.trailingAnchor), panel.widthAnchor.constraint(equalToConstant: 320),
+            title.topAnchor.constraint(equalTo: panel.topAnchor, constant: 14), title.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 14),
+            status.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 4), status.leadingAnchor.constraint(equalTo: title.leadingAnchor), status.trailingAnchor.constraint(lessThanOrEqualTo: panel.trailingAnchor, constant: -14),
+            scroll.topAnchor.constraint(equalTo: status.bottomAnchor, constant: 10), scroll.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 12), scroll.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -12),
+            scroll.bottomAnchor.constraint(equalTo: buttons.topAnchor, constant: -10),
+            buttons.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -12), buttons.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -12),
+            buttons.leadingAnchor.constraint(greaterThanOrEqualTo: panel.leadingAnchor, constant: 12),
+        ])
+        ocrPanel = panel; ocrTextView = text; ocrCopySelectedButton = selected; ocrCopyAllButton = all; ocrStatusLabel = status
+    }
+
+    private func showOCRPanel(text: String?) {
+        guard let panel = ocrPanel, let textView = ocrTextView, let root = window?.contentView else { return }
+        ocrHasText = !(text ?? "").isEmpty
+        textView.string = ocrHasText ? text! : "No text detected"
+        textView.isEditable = ocrHasText; textView.textColor = ocrHasText ? EditorPalette.text : EditorPalette.text.withAlphaComponent(0.55)
+        ocrStatusLabel?.stringValue = ocrHasText ? "Select any part to copy just that text." : "Try capturing an area with clearer text."
+        ocrCopyAllButton?.isEnabled = ocrHasText
+        if panel.isHidden {
+            panel.isHidden = false
+            canvasTrailing?.isActive = false
+            canvasTrailing = canvas.trailingAnchor.constraint(equalTo: panel.leadingAnchor); canvasTrailing?.isActive = true
+        }
+        root.layoutSubtreeIfNeeded()
+        updateOCRSelectionButtons()
+        if ocrHasText { window?.makeFirstResponder(textView) }
+    }
+
+    @objc private func closeOCRPanel() {
+        guard let panel = ocrPanel, !panel.isHidden, let root = window?.contentView else { return }
+        ocrRequestID += 1
+        panel.isHidden = true
+        canvasTrailing?.isActive = false
+        canvasTrailing = canvas.trailingAnchor.constraint(equalTo: root.trailingAnchor); canvasTrailing?.isActive = true
+        window?.makeFirstResponder(canvas)
+    }
+
+    private func updateOCRSelectionButtons() {
+        ocrCopySelectedButton?.isEnabled = ocrHasText && (ocrTextView?.selectedRange().length ?? 0) > 0
+    }
+
+    public func textViewDidChangeSelection(_ notification: Notification) { if (notification.object as? NSTextView) === ocrTextView { updateOCRSelectionButtons() } }
+
+    private func copyOCRString(_ string: String) {
+        guard !string.isEmpty else { return }
+        onOCRText(string)
+    }
+
+    @objc private func copySelectedOCRText() {
+        guard ocrHasText, let textView = ocrTextView, let string = OCRPreviewCopy.selectedText(in: textView.string, range: textView.selectedRange()) else { return }
+        copyOCRString(string)
+    }
+
+    @objc private func copyAllOCRText() {
+        guard ocrHasText, let textView = ocrTextView else { return }
+        copyOCRString(textView.string)
+    }
+
+    /// Cmd+C inside the OCR panel copies the selected recognized text and keeps the editor open.
+    private func handleOCRCopyShortcut() -> Bool {
+        guard ocrPanelVisible, let textView = ocrTextView, window?.firstResponder === textView, textView.selectedRange().length > 0 else { return false }
+        copySelectedOCRText(); return true
+    }
+
     /// ⌘C: copies selected text while editing, otherwise copies the image (or pending cutout) and closes.
     private func performCopyShortcut() -> Bool {
+        if handleOCRCopyShortcut() { return true }
         let action = EditorCopyCommand.action(isEditingText: canvas.isEditingText, selectedTextLength: canvas.selectedTextLength, hasCutout: pendingCutout != nil)
         if action == .copySelectedText { return false }
         if canvas.isEditingText { canvas.commitText(cancel: false) }
@@ -863,7 +968,15 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         NSPasteboard.general.clearContents(); NSPasteboard.general.setData(data, forType: .png); onCommitClip(data, window?.title ?? "Screenshot"); FloatingToast.show("Copied")
         window?.close()
     }
-    @objc private func ocr() { guard let image = canvas.imageForOCR() else { return }; DispatchQueue.global(qos: .userInitiated).async { let text = OCRService().recognizeTextOrQR(in: image); DispatchQueue.main.async { if let text, !text.isEmpty { self.onOCRText(text) } else { FloatingToast.show("No text detected") } } } }
+    @objc private func ocr() {
+        guard let image = canvas.imageForOCR() else { return }
+        ocrRequestID += 1; let requestID = ocrRequestID
+        showOCRPanel(text: nil); ocrTextView?.string = "Recognizing text…"; ocrStatusLabel?.stringValue = ""
+        DispatchQueue.global(qos: .userInitiated).async {
+            let text = OCRService().recognizeTextOrQR(in: image)
+            DispatchQueue.main.async { guard requestID == self.ocrRequestID, self.ocrPanelVisible else { return }; self.showOCRPanel(text: text) }
+        }
+    }
     @objc private func saveImage() {
         guard let image = rendered(), let data = AnnotationRenderer.encodePNG(image) else { return }
         let config = settings(), filename = FilenameTemplateFormatter.format(template: config.filenameTemplate, date: Date())
@@ -874,9 +987,10 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         panel.beginSheetModal(for: window!) { response in if response == .OK, let url = panel.url { do { try data.write(to: url); FloatingToast.show("Saved \(url.lastPathComponent)") } catch { FloatingToast.show("Could not save image") } } }
     }
     private func escape() {
-        switch EditorEscapeCommand.action(isEditingText: canvas.isEditingText, hasCutout: pendingCutout != nil) {
+        switch EditorEscapeCommand.action(isEditingText: canvas.isEditingText, hasCutout: pendingCutout != nil, ocrPreviewVisible: ocrPanelVisible) {
         case .cancelText: canvas.commitText(cancel: true); window?.makeFirstResponder(canvas)
         case .cancelCutout: cancelCutout()
+        case .closeOCRPreview: closeOCRPanel()
         case .closeWindow: window?.close()
         }
     }

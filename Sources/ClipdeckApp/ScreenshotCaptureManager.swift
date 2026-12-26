@@ -11,6 +11,8 @@ private final class CaptureHUD: NSPanel {
 public final class ScreenshotCaptureManager: NSObject {
     private let saveClip: (Data, String) -> Void
     private let copyText: (String) -> Void
+    /// Called right before the annotation editor opens, so the drawer (which floats above it) can step aside.
+    var onWillOpenEditor: (() -> Void)?
     private let settings: () -> ScreenshotSettings
     private var overlay: RegionSelectorOverlay?
     private var hud: CaptureHUD?
@@ -37,7 +39,7 @@ public final class ScreenshotCaptureManager: NSObject {
         let task = Process(); task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); task.arguments = arguments + [url.path]
         do { try task.run(); task.waitUntilExit(); guard task.terminationStatus == 0, let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }; return data } catch { NSLog("Clipdeck capture failed: %@", error.localizedDescription); return nil }
     }
-    public func openEditor(image: CGImage, title: String?) { AnnotationEditorWindowController.show(image: image, title: title, settings: settings, onCommitClip: saveClip, onOCRText: copyText) }
+    public func openEditor(image: CGImage, title: String?) { onWillOpenEditor?(); AnnotationEditorWindowController.show(image: image, title: title, settings: settings, onCommitClip: saveClip, onOCRText: copyText) }
     public func captureScrolling() { selectRegion(ocr: false, scrolling: true) }
     private func selectRegion(ocr: Bool, scrolling: Bool) {
         guard overlay == nil, hud == nil else { return }
