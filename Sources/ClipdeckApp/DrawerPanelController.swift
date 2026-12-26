@@ -24,6 +24,9 @@ private final class KeyableDrawerPanel: NSPanel {
 }
 
 public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
+    public var onCapture: ((UInt32) -> Void)?
+    public var onEditImage: ((ClipItem) -> Void)?
+    public var onOCRImage: ((ClipItem) -> Void)?
     private let store: DatabaseStore
     private let monitor: ClipboardMonitor
     private let settingsProvider: () -> ClipdeckSettings
@@ -233,6 +236,16 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             self?.onOpenSettings()
         }
 
+        let captureBtn = CircularGlassButton(symbolName: "camera.viewfinder", size: 28, iconPointSize: 12, tooltip: "Capture screenshot")
+        captureBtn.onClick = { [weak self, weak captureBtn] in
+            guard let self, let button = captureBtn else { return }
+            let menu = NSMenu()
+            for (title, id) in [("Region Capture", 2), ("Window Capture", 3), ("Scrolling Capture", 4), ("Quick OCR Capture", 5)] {
+                let entry = NSMenuItem(title: title, action: #selector(self.captureMenuAction(_:)), keyEquivalent: ""); entry.tag = id; entry.target = self; menu.addItem(entry)
+            }
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height), in: button)
+        }
+        topBar.addSubview(captureBtn)
         topBar.addSubview(brandIcon)
         topBar.addSubview(pinCapsule)
         topBar.addSubview(searchPill)
@@ -255,7 +268,9 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             filterCapsule.trailingAnchor.constraint(equalTo: countLabel.leadingAnchor, constant: -10),
             filterCapsule.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
-            countLabel.trailingAnchor.constraint(equalTo: settingsBtn.leadingAnchor, constant: -10),
+            countLabel.trailingAnchor.constraint(equalTo: captureBtn.leadingAnchor, constant: -10),
+            captureBtn.trailingAnchor.constraint(equalTo: settingsBtn.leadingAnchor, constant: -6),
+            captureBtn.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
             countLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
             settingsBtn.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -16),
@@ -333,6 +348,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
 
         rebuildFilterChips()
     }
+
+    @objc private func captureMenuAction(_ sender: NSMenuItem) { onCapture?(UInt32(sender.tag)) }
 
     // MARK: - Show / Dismiss with 120Hz/165Hz GPU CALayer Spring
 
@@ -495,7 +512,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         transformController.dismiss()
         previewController.toggle(for: item, above: panel.frame, onOpen: item.openableURL == nil ? nil : { [weak self] in
             self?.openLink(item)
-        }, onCopy: { [weak self] in
+        }, onEdit: { [weak self] in self?.onEditImage?(item) }, onOCR: { [weak self] in self?.onOCRImage?(item) }, onCopy: { [weak self] in
             self?.copyItem(item)
         }, onPaste: { [weak self] in
             self?.pasteItem(item, plainText: false)
@@ -608,6 +625,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
                 isSelected: idx == state.selectedIndex,
                 maskSecrets: maskSecrets
             )
+            card.onEditImage = { [weak self] in self?.onEditImage?(item) }
+            card.onOCRImage = { [weak self] in self?.onOCRImage?(item) }
             card.pinboardsProvider = { [weak self] in self?.pinboards ?? [] }
             card.onSelect = { [weak self] in
                 self?.selectCard(at: idx)

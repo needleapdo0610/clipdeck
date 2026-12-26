@@ -9,15 +9,15 @@ public final class QuickPreviewPanelController {
     private var panel: NSPanel?
     public var isVisible: Bool { panel?.isVisible == true }
 
-    public func toggle(for item: ClipItem, above drawerFrame: NSRect, onOpen: (() -> Void)? = nil, onCopy: @escaping () -> Void, onPaste: @escaping () -> Void) {
+    public func toggle(for item: ClipItem, above drawerFrame: NSRect, onOpen: (() -> Void)? = nil, onEdit: (() -> Void)? = nil, onOCR: (() -> Void)? = nil, onCopy: @escaping () -> Void, onPaste: @escaping () -> Void) {
         if isVisible {
             dismiss()
             return
         }
-        show(for: item, above: drawerFrame, onOpen: onOpen, onCopy: onCopy, onPaste: onPaste)
+        show(for: item, above: drawerFrame, onOpen: onOpen, onEdit: onEdit, onOCR: onOCR, onCopy: onCopy, onPaste: onPaste)
     }
 
-    public func show(for item: ClipItem, above drawerFrame: NSRect, onOpen: (() -> Void)? = nil, onCopy: @escaping () -> Void, onPaste: @escaping () -> Void) {
+    public func show(for item: ClipItem, above drawerFrame: NSRect, onOpen: (() -> Void)? = nil, onEdit: (() -> Void)? = nil, onOCR: (() -> Void)? = nil, onCopy: @escaping () -> Void, onPaste: @escaping () -> Void) {
         dismiss()
         let image: NSImage?
         if item.kind == .image, let path = item.imagePath ?? item.thumbnailPath {
@@ -108,6 +108,15 @@ public final class QuickPreviewPanelController {
                 openBtn.trailingAnchor.constraint(equalTo: pasteBtn.leadingAnchor, constant: -8)
             ])
             copyTrailingAnchor = openBtn.leadingAnchor
+        }
+        if item.kind == .image {
+            for (symbol, tooltip, callback) in [("pencil", "Edit / Annotate", onEdit), ("text.viewfinder", "Copy Text (OCR)", onOCR)] {
+                let button = CircularGlassButton(symbolName: symbol, size: 24, iconPointSize: 10, tooltip: tooltip)
+                button.onClick = { [weak self] in self?.dismiss(); callback?() }
+                content.addSubview(button)
+                NSLayoutConstraint.activate([button.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor), button.trailingAnchor.constraint(equalTo: copyTrailingAnchor, constant: -8)])
+                copyTrailingAnchor = button.leadingAnchor
+            }
         }
         content.addSubview(closeBtn)
 

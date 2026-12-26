@@ -21,6 +21,8 @@ public final class ClipCardView: FirstClickView {
     }
 
     public var onSelect: (() -> Void)?
+    public var onEditImage: (() -> Void)?
+    public var onOCRImage: (() -> Void)?
     public var onCopy: (() -> Void)?
     public var onOpen: (() -> Void)?
     public var onPaste: ((Bool) -> Void)?
@@ -240,6 +242,13 @@ public final class ClipCardView: FirstClickView {
         previewBtn.onClick = { [weak self] in self?.onPreview?() }
         copyButton.onClick = { [weak self] in self?.onCopy?() }
         quickActionsStack.addArrangedSubview(copyButton)
+        if item.kind == .image {
+            let edit = CircularGlassButton(symbolName: "pencil", size: 20, iconPointSize: 9.5, tooltip: "Edit / Annotate")
+            edit.onClick = { [weak self] in self?.onEditImage?() }
+            let ocr = CircularGlassButton(symbolName: "text.viewfinder", size: 20, iconPointSize: 9.5, tooltip: "Copy Text (OCR)")
+            ocr.onClick = { [weak self] in self?.onOCRImage?() }
+            quickActionsStack.addArrangedSubview(edit); quickActionsStack.addArrangedSubview(ocr)
+        }
         quickActionsStack.addArrangedSubview(transformBtn)
         quickActionsStack.addArrangedSubview(previewBtn)
         if item.openableURL != nil {
@@ -686,6 +695,10 @@ public final class ClipCardView: FirstClickView {
             menu.addItem(openItem)
         }
 
+        if item.kind == .image {
+            let edit = NSMenuItem(title: "Edit / Annotate", action: #selector(menuEditImage), keyEquivalent: ""); edit.target = self; menu.addItem(edit)
+            let ocr = NSMenuItem(title: "Copy Text (OCR)", action: #selector(menuOCRImage), keyEquivalent: ""); ocr.target = self; menu.addItem(ocr)
+        }
         let transformItem = NSMenuItem(title: "Transform… (⌘K)", action: #selector(menuTransform), keyEquivalent: "")
         transformItem.target = self
         menu.addItem(transformItem)
@@ -713,6 +726,8 @@ public final class ClipCardView: FirstClickView {
         NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
 
+    @objc private func menuEditImage() { onEditImage?() }
+    @objc private func menuOCRImage() { onOCRImage?() }
     @objc private func menuPaste() { onPaste?(false) }
     @objc private func menuPastePlain() { onPaste?(true) }
     @objc private func menuPreview() { onPreview?() }

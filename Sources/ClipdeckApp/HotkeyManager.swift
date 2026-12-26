@@ -1,60 +1,40 @@
 import Carbon
+import ClipdeckCore
 import Foundation
 
 public final class HotkeyManager {
-    private var hotKeyRef: EventHotKeyRef?
-    private var handlerRef: EventHandlerRef?
-    private var onToggle: (() -> Void)?
-
     public static let shared = HotkeyManager()
-
+    private var refs: [UInt32: EventHotKeyRef] = [:]
+    private var handler: EventHandlerRef?
+    public var onCapture: ((UInt32) -> Void)?
+    private var onToggle: (() -> Void)?
     private init() {}
-
     public func registerDefaultHotkey(onToggle: @escaping () -> Void) {
         self.onToggle = onToggle
-
-        var eventSpec = EventTypeSpec(
-            eventClass: OSType(kEventClassKeyboard),
-            eventKind: UInt32(kEventHotKeyPressed)
-        )
-
-        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
-        InstallEventHandler(
-            GetApplicationEventTarget(),
-            { _, _, userData -> OSStatus in
-                guard let userData else { return noErr }
-                let mgr = Unmanaged<HotkeyManager>.fromOpaque(userData).takeUnretainedValue()
-                DispatchQueue.main.async {
-                    mgr.onToggle?()
-                }
+        if handler == nil {
+            var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+            InstallEventHandler(GetApplicationEventTarget(), { _, event, data in
+                guard let event, let data else { return noErr }
+                var id = EventHotKeyID()
+                guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr, id.signature == OSType(0x434C5044) else { return noErr }
+                let manager = Unmanaged<HotkeyManager>.fromOpaque(data).takeUnretainedValue()
+                DispatchQueue.main.async { if id.id == 1 { manager.onToggle?() } else { manager.onCapture?(id.id) } }
                 return noErr
-            },
-            1,
-            &eventSpec,
-            selfPtr,
-            &handlerRef
-        )
-
-        // Shift + Command + V
-        let hotKeyID = EventHotKeyID(signature: OSType(0x434C5044), id: 1) // 'CLPD'
-        RegisterEventHotKey(
-            UInt32(kVK_ANSI_V),
-            UInt32(cmdKey | shiftKey),
-            hotKeyID,
-            GetApplicationEventTarget(),
-            0,
-            &hotKeyRef
-        )
-    }
-
-    public func unregister() {
-        if let hotKeyRef {
-            UnregisterEventHotKey(hotKeyRef)
-            self.hotKeyRef = nil
+            }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
         }
-        if let handlerRef {
-            RemoveEventHandler(handlerRef)
-            self.handlerRef = nil
+        register(id: 1, key: UInt32(kVK_ANSI_V), modifiers: UInt32(cmdKey | shiftKey))
+    }
+    private func register(id: UInt32, key: UInt32, modifiers: UInt32) {
+        if let old = refs.removeValue(forKey: id) { UnregisterEventHotKey(old) }
+        var ref: EventHotKeyRef?
+        let status = RegisterEventHotKey(key, modifiers, EventHotKeyID(signature: OSType(0x434C5044), id: id), GetApplicationEventTarget(), 0, &ref)
+        if status == noErr, let ref { refs[id] = ref } else { NSLog("Clipdeck could not register hotkey %u (%d)", id, status) }
+    }
+    public func updateScreenshotHotkeys(_ config: ScreenshotSettings) {
+        for (id, shortcut) in [(UInt32(2), config.regionCapture), (3, config.windowCapture), (4, config.scrollingCapture), (5, config.ocrCapture)] {
+            if let old = refs.removeValue(forKey: id) { UnregisterEventHotKey(old) }
+            if shortcut.enabled { register(id: id, key: shortcut.keyCode, modifiers: shortcut.modifiers) }
         }
     }
+    public func unregister() { refs.values.forEach { UnregisterEventHotKey($0) }; refs.removeAll(); if let handler { RemoveEventHandler(handler); self.handler = nil } }
 }

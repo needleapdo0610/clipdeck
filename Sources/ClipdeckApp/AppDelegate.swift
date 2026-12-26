@@ -1,6 +1,7 @@
 import AppKit
 import ClipdeckCore
 import Foundation
+import ImageIO
 
 public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var store: DatabaseStore!
@@ -8,6 +9,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var drawer: DrawerPanelController!
     private var settingsController: SettingsWindowController?
     private var settings = ClipdeckSettings.load()
+    private var captureManager: ScreenshotCaptureManager!
     private var statusItem: NSStatusItem!
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
@@ -53,10 +55,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         monitor.start()
 
+        captureManager = ScreenshotCaptureManager(settings: { [weak self] in self?.settings.screenshot ?? ScreenshotSettings() }, saveClip: { [weak self] data, title in self?.saveImage(data, title: title) }, copyText: { [weak self] text in self?.copyOCR(text) })
+        drawer.onCapture = { [weak self] id in self?.capture(id) }
+        drawer.onEditImage = { [weak self] item in self?.openAnnotationEditor(for: item) }
+        drawer.onOCRImage = { [weak self] item in self?.runOCROnItem(item) }
         setupStatusItem()
         HotkeyManager.shared.registerDefaultHotkey { [weak self] in
             self?.drawer.toggle()
         }
+        HotkeyManager.shared.onCapture = { [weak self] id in self?.capture(id) }
+        HotkeyManager.shared.updateScreenshotHotkeys(settings.screenshot)
         registerDistributedCommands()
     }
 
@@ -86,6 +94,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             let pauseTitle = monitor.isPaused ? "Resume Capture" : "Pause Capture"
             menu.addItem(withTitle: pauseTitle, action: #selector(togglePause), keyEquivalent: "")
             menu.addItem(.separator())
+            menu.addItem(withTitle: "Capture Region (⇧⌘2)", action: #selector(captureRegion), keyEquivalent: "")
+            menu.addItem(withTitle: "Capture Window (⇧⌘3)", action: #selector(captureWindow), keyEquivalent: "")
+            menu.addItem(withTitle: "Scrolling Capture (⌥⇧⌘S)", action: #selector(captureScrolling), keyEquivalent: "")
+            menu.addItem(withTitle: "Capture OCR Text (⌥⇧⌘O)", action: #selector(captureOCR), keyEquivalent: "")
+            menu.addItem(.separator())
             menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
             menu.addItem(withTitle: "Clear Unpinned History", action: #selector(clearUnpinned), keyEquivalent: "")
             menu.addItem(.separator())
@@ -109,6 +122,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if settingsController == nil {
             settingsController = SettingsWindowController(settings: settings) { [weak self] updated in
                 self?.settings = updated
+                HotkeyManager.shared.updateScreenshotHotkeys(updated.screenshot)
                 try? self?.store.pruneToLimit(updated.historyLimit)
                 if self?.drawer.isVisible == true {
                     self?.drawer.reloadData()
@@ -127,6 +141,43 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func quitApp() {
         NSApp.terminate(nil)
+    }
+
+    @objc private func captureRegion() { capture(2) }
+    @objc private func captureWindow() { capture(3) }
+    @objc private func captureScrolling() { capture(4) }
+    @objc private func captureOCR() { capture(5) }
+    private func capture(_ id: UInt32) {
+        drawer.dismiss()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let manager = self?.captureManager else { return }
+            switch id { case 2: manager.captureRegion(); case 3: manager.captureWindow(); case 4: manager.captureScrolling(); case 5: manager.captureOCR(); default: break }
+        }
+    }
+    private func importer() -> ClipImporter {
+        ClipImporter(store: store, mediaDirectory: ClipdeckPaths.mediaDirectory, thumbnail: { ClipboardMonitor.makeThumbnailPNG(fromData: $0, maxDimension: 480) })
+    }
+    private func saveImage(_ data: Data, title: String) {
+        do { _ = try importer().importImageData(data, title: title, pinboardID: nil, sourceName: "Clipdeck", forceNew: true); try store.pruneToLimit(settings.historyLimit); if drawer.isVisible { drawer.reloadData() } }
+        catch { NSLog("Clipdeck could not save screenshot: %@", error.localizedDescription); FloatingToast.show("Could not save screenshot to history") }
+    }
+    private func copyOCR(_ text: String) {
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
+        do { _ = try importer().importText(text, pinboardID: nil, sourceName: "Clipdeck"); try store.pruneToLimit(settings.historyLimit); if drawer.isVisible { drawer.reloadData() } }
+        catch { NSLog("Clipdeck could not save OCR text: %@", error.localizedDescription) }
+        FloatingToast.show("Copied OCR text (\(text.count) chars)")
+    }
+    private func openAnnotationEditor(for item: ClipItem) {
+        guard let path = item.imagePath, let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { FloatingToast.show("Could not open image"); return }
+        drawer.dismiss(); captureManager.openEditor(image: image, title: item.title)
+    }
+    private func runOCROnItem(_ item: ClipItem) {
+        guard let path = item.imagePath else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return }
+            let text = OCRService().recognizeTextOrQR(in: image)
+            DispatchQueue.main.async { guard let self else { return }; if let text, !text.isEmpty { try? self.store.updateOCRText(clipID: item.id, text: text); self.copyOCR(text) } else { FloatingToast.show("No text detected") } }
+        }
     }
 
     private func registerDistributedCommands() {

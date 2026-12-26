@@ -2,7 +2,7 @@ import AppKit
 import ClipdeckCore
 import ServiceManagement
 
-public final class SettingsWindowController: NSWindowController, NSWindowDelegate {
+public final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     private var settings: ClipdeckSettings
     private let onSettingsChanged: (ClipdeckSettings) -> Void
 
@@ -11,6 +11,10 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     private let plainToggle = NSButton(checkboxWithTitle: "Paste as plain text by default", target: nil, action: nil)
     private let loginToggle = NSButton(checkboxWithTitle: "Launch Clipdeck at login", target: nil, action: nil)
     private let ignoredAppsField = NSTextView()
+    private var captureToggles: [NSButton] = []
+    private let folderLabel = NSTextField(labelWithString: "")
+    private let templateField = NSTextField()
+    private let templatePreview = NSTextField(labelWithString: "")
     private let axStatusLabel = NSTextField(labelWithString: "")
 
     public init(settings: ClipdeckSettings, onSettingsChanged: @escaping (ClipdeckSettings) -> Void) {
@@ -18,7 +22,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         self.onSettingsChanged = onSettingsChanged
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 530),
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 760),
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -44,12 +48,14 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         stack.spacing = 14
         stack.edgeInsets = NSEdgeInsets(top: 40, left: 24, bottom: 22, right: 24)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(stack)
+        let settingsScroll = NSScrollView()
+        settingsScroll.drawsBackground = false; settingsScroll.hasVerticalScroller = true
+        settingsScroll.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(settingsScroll); settingsScroll.documentView = stack
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: content.topAnchor),
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+            settingsScroll.topAnchor.constraint(equalTo: content.topAnchor), settingsScroll.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            settingsScroll.leadingAnchor.constraint(equalTo: content.leadingAnchor), settingsScroll.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            stack.widthAnchor.constraint(equalTo: settingsScroll.contentView.widthAnchor)
         ])
 
         // General
@@ -86,6 +92,23 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         maskToggle.state = settings.maskSecretsInPreview ? .on : .off
         plainToggle.state = settings.pastePlainTextByDefault ? .on : .off
         loginToggle.state = settings.launchAtLogin ? .on : .off
+
+        stack.addArrangedSubview(sectionHeader("SCREENSHOTS & OCR"))
+        for (name, shortcut) in [("Region Capture", settings.screenshot.regionCapture), ("Window Capture", settings.screenshot.windowCapture), ("Scrolling Capture", settings.screenshot.scrollingCapture), ("Quick OCR Capture", settings.screenshot.ocrCapture)] {
+            let toggle = NSButton(checkboxWithTitle: "\(name)  \(shortcut.displayString)", target: self, action: #selector(saveChanges)); toggle.state = shortcut.enabled ? .on : .off; captureToggles.append(toggle); stack.addArrangedSubview(toggle)
+        }
+        let folderRow = NSStackView(); folderRow.orientation = .horizontal; folderRow.spacing = 8
+        folderLabel.stringValue = settings.screenshot.saveFolderPath.isEmpty ? "Ask where to save" : settings.screenshot.saveFolderPath
+        folderLabel.lineBreakMode = .byTruncatingMiddle; folderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        folderRow.addArrangedSubview(NSTextField(labelWithString: "Save folder:")); folderRow.addArrangedSubview(folderLabel)
+        folderRow.addArrangedSubview(NSButton(title: "Choose…", target: self, action: #selector(chooseFolder)))
+        folderRow.addArrangedSubview(NSButton(title: "Clear", target: self, action: #selector(clearFolder)))
+        stack.addArrangedSubview(folderRow); folderRow.widthAnchor.constraint(equalToConstant: 492).isActive = true
+        let templateRow = NSStackView(); templateRow.orientation = .horizontal; templateRow.spacing = 8
+        templateField.stringValue = settings.screenshot.filenameTemplate; templateField.delegate = self
+        templateRow.addArrangedSubview(NSTextField(labelWithString: "Filename template:")); templateRow.addArrangedSubview(templateField)
+        stack.addArrangedSubview(templateRow); templateRow.widthAnchor.constraint(equalToConstant: 492).isActive = true
+        templatePreview.font = NordTheme.monoFont(size: 10); templatePreview.textColor = NordTheme.secondaryText; stack.addArrangedSubview(templatePreview); updateTemplatePreview()
 
         // Accessibility
         let axBlock = NSStackView()
@@ -165,6 +188,13 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         settings.maskSecretsInPreview = (maskToggle.state == .on)
         settings.pastePlainTextByDefault = (plainToggle.state == .on)
         settings.launchAtLogin = (loginToggle.state == .on)
+        if captureToggles.count == 4 {
+            settings.screenshot.regionCapture.enabled = captureToggles[0].state == .on
+            settings.screenshot.windowCapture.enabled = captureToggles[1].state == .on
+            settings.screenshot.scrollingCapture.enabled = captureToggles[2].state == .on
+            settings.screenshot.ocrCapture.enabled = captureToggles[3].state == .on
+        }
+        settings.screenshot.filenameTemplate = templateField.stringValue
         settings.ignoredBundleIDs = ignoredAppsField.string
             .split(separator: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -180,6 +210,14 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         onSettingsChanged(settings)
     }
 
+    public func controlTextDidChange(_ obj: Notification) { updateTemplatePreview(); saveChanges() }
+    private func updateTemplatePreview() { templatePreview.stringValue = "Preview: " + FilenameTemplateFormatter.format(template: templateField.stringValue, date: Date()) }
+    @objc private func chooseFolder() {
+        let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false
+        guard let window else { return }
+        panel.beginSheetModal(for: window) { [weak self] result in guard result == .OK, let self, let url = panel.url else { return }; self.settings.screenshot.saveFolderPath = url.path; self.folderLabel.stringValue = url.path; self.saveChanges() }
+    }
+    @objc private func clearFolder() { settings.screenshot.saveFolderPath = ""; folderLabel.stringValue = "Ask where to save"; saveChanges() }
     private func refreshAccessibilityStatus() {
         let trusted = AXIsProcessTrusted()
         axStatusLabel.stringValue = trusted

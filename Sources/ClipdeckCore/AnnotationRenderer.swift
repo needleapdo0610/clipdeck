@@ -1,0 +1,126 @@
+import CoreGraphics
+import CoreImage
+import CoreText
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+public enum AnnotationRenderer {
+    private static func context(_ width: Int, _ height: Int) -> CGContext? {
+        guard width > 0, height > 0 else { return nil }
+        return CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    }
+    public static func render(baseImage: CGImage, document: AnnotationDocument) -> CGImage? {
+        let w = baseImage.width, h = baseImage.height
+        guard let ctx = context(w, h) else { return nil }
+        ctx.draw(baseImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let ciContext = CIContext(options: nil)
+        var spotlightRendered = false
+        for item in document.annotations {
+            ctx.setStrokeColor(item.color.cgColor); ctx.setFillColor(item.color.cgColor)
+            ctx.setLineWidth(max(0.1, item.strokeWidth)); ctx.setLineCap(.round); ctx.setLineJoin(.round)
+            switch item.kind {
+            case let .pixelate(rect, scale), let .blur(rect, scale):
+                guard let current = ctx.makeImage() else { continue }
+                let input = CIImage(cgImage: current)
+                let filter: CIFilter?
+                if case .pixelate = item.kind { filter = CIFilter(name: "CIPixellate", parameters: [kCIInputImageKey: input, kCIInputScaleKey: max(1, scale)]) }
+                else { filter = CIFilter(name: "CIGaussianBlur", parameters: [kCIInputImageKey: input.clampedToExtent(), kCIInputRadiusKey: max(0, scale)]) }
+                let area = rect.standardized.intersection(CGRect(x: 0, y: 0, width: w, height: h)).integral
+                if !area.isNull, !area.isEmpty, let output = filter?.outputImage, let image = ciContext.createCGImage(output, from: area) { ctx.draw(image, in: area) }
+            case let .erase(rect, color): ctx.setFillColor(color.cgColor); ctx.fill(rect.standardized)
+            case .spotlight:
+                guard !spotlightRendered else { continue }
+                spotlightRendered = true
+                ctx.saveGState()
+                ctx.addRect(CGRect(x: 0, y: 0, width: w, height: h))
+                ctx.clip()
+                ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+                ctx.setFillColor(CGColor(gray: 0, alpha: 0.55))
+                ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                ctx.setBlendMode(.clear)
+                for spotlight in document.annotations {
+                    if case let .spotlight(rect) = spotlight.kind { ctx.fill(rect.standardized) }
+                }
+                ctx.endTransparencyLayer(); ctx.restoreGState()
+            case let .line(start, end), let .ruler(start, end):
+                ctx.move(to: start); ctx.addLine(to: end); ctx.strokePath()
+                if case .ruler = item.kind { drawText(PixelRuler.measure(from: start, to: end).label, at: end, size: 12, color: item.color.cgColor, background: true, in: ctx) }
+            case let .arrow(start, end):
+                ctx.move(to: start); ctx.addLine(to: end); ctx.strokePath()
+                let angle = atan2(end.y-start.y, end.x-start.x), length = max(10, item.strokeWidth * 4), width = length * 0.45
+                let back = CGPoint(x: end.x-cos(angle)*length, y: end.y-sin(angle)*length)
+                ctx.move(to: end); ctx.addLine(to: CGPoint(x: back.x-sin(angle)*width, y: back.y+cos(angle)*width)); ctx.addLine(to: CGPoint(x: back.x+sin(angle)*width, y: back.y-cos(angle)*width)); ctx.closePath(); ctx.fillPath()
+            case let .rectangle(rect, radius): ctx.addPath(CGPath(roundedRect: rect.standardized, cornerWidth: max(0, radius), cornerHeight: max(0, radius), transform: nil)); ctx.strokePath()
+            case let .ellipse(rect): ctx.strokeEllipse(in: rect.standardized)
+            case let .pen(points), let .highlighter(points):
+                guard let first = points.first else { continue }
+                ctx.saveGState(); if case .highlighter = item.kind { ctx.setAlpha(0.35) }
+                ctx.move(to: first)
+                if points.count == 1 { ctx.addLine(to: first) }
+                else if points.count == 2 { ctx.addLine(to: points[1]) }
+                else { for i in 1..<points.count { let p = points[i], previous = points[i-1]; ctx.addQuadCurve(to: CGPoint(x: (p.x+previous.x)/2, y: (p.y+previous.y)/2), control: previous) }; ctx.addLine(to: points.last!) }
+                ctx.strokePath(); ctx.restoreGState()
+            case let .text(origin, text, size, background): drawText(text, at: origin, size: size, color: item.color.cgColor, background: background, in: ctx)
+            case let .counter(center, number):
+                let radius = max(12, item.strokeWidth * 4); ctx.fillEllipse(in: CGRect(x: center.x-radius, y: center.y-radius, width: radius*2, height: radius*2))
+                drawText("\(number)", at: CGPoint(x: center.x-radius*0.4, y: center.y-radius*0.4), size: radius, color: AnnotationColor.white.cgColor, background: false, in: ctx)
+            }
+        }
+        guard var image = ctx.makeImage() else { return nil }
+        if let crop = document.cropRect {
+            let rect = crop.standardized.intersection(CGRect(x: 0, y: 0, width: w, height: h)).integral
+            guard !rect.isNull, !rect.isEmpty, let cropped = image.cropping(to: CGRect(x: rect.minX, y: CGFloat(h)-rect.maxY, width: rect.width, height: rect.height)) else { return nil }
+            image = cropped
+        }
+        let steps = document.rotationSteps
+        if steps != 0 {
+            let width = steps % 2 == 0 ? image.width : image.height, height = steps % 2 == 0 ? image.height : image.width
+            guard let rotated = context(width, height) else { return nil }
+            rotated.translateBy(x: CGFloat(width)/2, y: CGFloat(height)/2); rotated.rotate(by: -CGFloat(steps) * .pi/2)
+            rotated.draw(image, in: CGRect(x: -CGFloat(image.width)/2, y: -CGFloat(image.height)/2, width: CGFloat(image.width), height: CGFloat(image.height)))
+            guard let result = rotated.makeImage() else { return nil }; image = result
+        }
+        if document.backdrop.enabled { return backdrop(image, config: document.backdrop) }
+        return image
+    }
+    private static func drawText(_ text: String, at point: CGPoint, size: CGFloat, color: CGColor, background: Bool, in ctx: CGContext) {
+        let font = CTFontCreateWithName("Helvetica" as CFString, max(1, size), nil)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font, NSAttributedString.Key(kCTForegroundColorAttributeName as String): color]))
+        let bounds = CTLineGetBoundsWithOptions(line, [])
+        if background { ctx.saveGState(); ctx.setFillColor(CGColor(gray: 0, alpha: 0.8)); ctx.addPath(CGPath(roundedRect: CGRect(x: point.x-5, y: point.y-4, width: max(bounds.width, 1)+10, height: max(bounds.height, size)+8), cornerWidth: 6, cornerHeight: 6, transform: nil)); ctx.fillPath(); ctx.restoreGState() }
+        ctx.textPosition = point; CTLineDraw(line, ctx)
+    }
+    private static func backdrop(_ image: CGImage, config: BackdropConfig) -> CGImage? {
+        let padding = max(0, config.padding), width = Int(ceil(CGFloat(image.width)+padding*2)), height = Int(ceil(CGFloat(image.height)+padding*2))
+        guard let ctx = context(width, height) else { return nil }
+        let colors: [CGColor]
+        switch config.preset {
+        case .nordFrost: colors = [CGColor(red: 0.53, green: 0.75, blue: 0.82, alpha: 1), CGColor(red: 0.37, green: 0.51, blue: 0.67, alpha: 1)]
+        case .sunset: colors = [CGColor(red: 1, green: 0.65, blue: 0.42, alpha: 1), CGColor(red: 0.65, green: 0.25, blue: 0.48, alpha: 1)]
+        case .ocean: colors = [CGColor(red: 0.2, green: 0.75, blue: 0.8, alpha: 1), CGColor(red: 0.08, green: 0.25, blue: 0.55, alpha: 1)]
+        case .midnight: colors = [CGColor(red: 0.2, green: 0.22, blue: 0.4, alpha: 1), CGColor(red: 0.05, green: 0.06, blue: 0.14, alpha: 1)]
+        case .slate: colors = [CGColor(gray: 0.5, alpha: 1), CGColor(gray: 0.25, alpha: 1)]
+        case .cleanWhite: colors = [CGColor(gray: 1, alpha: 1), CGColor(gray: 1, alpha: 1)]
+        }
+        if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: nil) { ctx.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: width, y: height), options: []) }
+        let rect = CGRect(x: padding, y: padding, width: CGFloat(image.width), height: CGFloat(image.height))
+        let path = CGPath(roundedRect: rect, cornerWidth: max(0, config.cornerRadius), cornerHeight: max(0, config.cornerRadius), transform: nil)
+        ctx.saveGState(); ctx.setShadow(offset: CGSize(width: 0, height: -2), blur: max(0, config.shadowRadius), color: CGColor(gray: 0, alpha: 0.45)); ctx.addPath(path); ctx.setFillColor(CGColor(gray: 1, alpha: 1)); ctx.fillPath(); ctx.restoreGState()
+        ctx.addPath(path); ctx.clip(); ctx.draw(image, in: rect)
+        return ctx.makeImage()
+    }
+    public static func encodePNG(_ image: CGImage) -> Data? {
+        let data = NSMutableData(); guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil); return CGImageDestinationFinalize(destination) ? data as Data : nil
+    }
+    public static func sampleColor(in image: CGImage, at point: CGPoint) -> AnnotationColor? { sampleAverageColor(in: image, in: CGRect(x: floor(point.x), y: floor(point.y), width: 1, height: 1)) }
+    public static func sampleAverageColor(in image: CGImage, in rect: CGRect) -> AnnotationColor? {
+        let area = rect.standardized.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height)).integral
+        guard !area.isNull, !area.isEmpty, let crop = image.cropping(to: CGRect(x: area.minX, y: CGFloat(image.height)-area.maxY, width: area.width, height: area.height)), let ctx = context(1, 1) else { return nil }
+        ctx.interpolationQuality = .high; ctx.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard let data = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let alpha = Double(data[3])/255; guard alpha > 0 else { return AnnotationColor(r: 0, g: 0, b: 0, a: 0) }
+        return AnnotationColor(r: Double(data[0])/255/alpha, g: Double(data[1])/255/alpha, b: Double(data[2])/255/alpha, a: alpha)
+    }
+}

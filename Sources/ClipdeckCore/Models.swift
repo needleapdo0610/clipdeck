@@ -215,6 +215,7 @@ public struct ClipdeckSettings: Codable, Equatable, Sendable {
     public var maskSecretsInPreview: Bool
     public var pastePlainTextByDefault: Bool
     public var launchAtLogin: Bool
+    public var screenshot: ScreenshotSettings
 
     public static let defaultsKey = "io.clipdeck.settings.v1"
 
@@ -223,13 +224,30 @@ public struct ClipdeckSettings: Codable, Equatable, Sendable {
         ignoredBundleIDs: [String] = PrivacyFilter.defaultIgnoredBundleIDs,
         maskSecretsInPreview: Bool = true,
         pastePlainTextByDefault: Bool = false,
-        launchAtLogin: Bool = false
+        launchAtLogin: Bool = false,
+        screenshot: ScreenshotSettings = .init()
     ) {
         self.historyLimit = max(50, min(5000, historyLimit))
         self.ignoredBundleIDs = ignoredBundleIDs
         self.maskSecretsInPreview = maskSecretsInPreview
         self.pastePlainTextByDefault = pastePlainTextByDefault
         self.launchAtLogin = launchAtLogin
+        self.screenshot = screenshot
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case historyLimit, ignoredBundleIDs, maskSecretsInPreview, pastePlainTextByDefault, launchAtLogin, screenshot
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = ClipdeckSettings()
+        historyLimit = try values.decodeIfPresent(Int.self, forKey: .historyLimit) ?? defaults.historyLimit
+        ignoredBundleIDs = try values.decodeIfPresent([String].self, forKey: .ignoredBundleIDs) ?? defaults.ignoredBundleIDs
+        maskSecretsInPreview = try values.decodeIfPresent(Bool.self, forKey: .maskSecretsInPreview) ?? defaults.maskSecretsInPreview
+        pastePlainTextByDefault = try values.decodeIfPresent(Bool.self, forKey: .pastePlainTextByDefault) ?? defaults.pastePlainTextByDefault
+        launchAtLogin = try values.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? defaults.launchAtLogin
+        screenshot = try values.decodeIfPresent(ScreenshotSettings.self, forKey: .screenshot) ?? defaults.screenshot
     }
 
     public static func load(from defaults: UserDefaults = .standard) -> ClipdeckSettings {

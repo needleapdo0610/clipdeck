@@ -83,7 +83,7 @@ public final class ClipImporter {
 
     /// Stores raw image bytes (PNG/JPEG/GIF/WebP/...) verbatim as an image clip.
     @discardableResult
-    public func importImageData(_ data: Data, title: String? = nil, pinboardID: String?, sourceName: String? = nil, sourceBundleID: String? = nil) throws -> ClipItem? {
+    public func importImageData(_ data: Data, title: String? = nil, pinboardID: String?, sourceName: String? = nil, sourceBundleID: String? = nil, forceNew: Bool = false) throws -> ClipItem? {
         let format = MediaFormat.detect(data)
         guard format.isImage else { return nil }
         let stored = try MediaLibrary.store(data: data, in: mediaDirectory, thumbnail: thumbnail)
@@ -91,7 +91,7 @@ public final class ClipImporter {
         let name = title ?? label
         let item = ClipItem(
             kind: .image,
-            contentHash: stored.contentHash,
+            contentHash: forceNew ? DatabaseStore.sha256Hex("\(stored.contentHash):\(UUID().uuidString)") : stored.contentHash,
             textContent: name,
             title: name,
             subtitle: "\(format.fileExtension.uppercased()) · \(ClipItem.formatBytes(data.count))",

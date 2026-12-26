@@ -16,11 +16,25 @@ A fast, local-first macOS horizontal clipboard drawer built with pure AppKit, Co
 - **Privacy First**: Automatically ignores concealed/transient pasteboard types (org.nspasteboard.ConcealedType, etc.) and password managers (1Password, Keychain Access, Bitwarden, KeePassXC, Dashlane, LastPass), with optional preview masking for API keys and Bearer tokens. Zero cloud sync, zero telemetry.
 - **Built-in Local MCP Server (clipdeck-mcp)**: Read-only stdio JSON-RPC 2.0 server so Claude Code or Codex can search recent clips and pinboards locally.
 
+## Screenshots and OCR
+
+Use the camera button in the drawer or the menu bar menu to capture a region, a window, a scrolling area, or text. Region and window captures enter history and open the annotation editor. Scrolling Capture lets you select an area, scroll manually or use Auto Scroll, capture additional frames, and stitch them into a long image. Auto Scroll requires Accessibility access. macOS also requires Screen Recording permission for screenshots.
+
+Quick OCR captures an area and copies recognized text and QR payloads. Image cards and Quick Preview offer **Copy Text (OCR)**; the annotation editor also has an OCR action. Recognized text is copied and indexed in history.
+
+The floating annotation editor includes arrows, lines, shapes, pen, highlighter, spotlight, pixelation, blur, erase, text, numbered steps, crop, a pixel ruler, and a color eyedropper. Choose a palette color and stroke width, rotate the output, or add a backdrop. Copy adds the rendered image to history as a separate clip; Save uses the filename template and selected folder, or asks where to save. Pin opens a floating image window; use the scroll wheel to change its opacity, Command-C to copy, or Escape or double-click to close it.
+
+In Settings, enable or disable the four screenshot shortcuts, choose a default save folder, and edit the filename template. Templates support date and time tokens including `%Y`, `%m`, `%d`, `%H`, `%M`, and `%S`.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 | --- | --- |
 | ⇧⌘V | Toggle Clipdeck drawer |
+| ⇧⌘2 | Region capture |
+| ⇧⌘3 | Window capture |
+| ⌥⇧⌘S | Scrolling capture |
+| ⌥⇧⌘O | Quick OCR capture |
 | Type anything | Live filter clips and screenshot OCR text |
 | ← / → | Navigate cards |
 | ⏎ | Paste selected clip into previous app |
