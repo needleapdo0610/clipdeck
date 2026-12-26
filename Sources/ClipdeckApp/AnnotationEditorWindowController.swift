@@ -4,6 +4,15 @@ import ClipdeckCore
 private final class EditorWindow: NSWindow {
     var keyHandler: ((NSEvent) -> Bool)?
     var copyHandler: (() -> Bool)?
+    var keyUpHandler: ((NSEvent) -> Bool)?
+    var escapeHandler: (() -> Void)?
+    override func keyUp(with event: NSEvent) { if keyUpHandler?(event) != true { super.keyUp(with: event) } }
+    override func cancelOperation(_ sender: Any?) { escapeHandler?() }
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown && event.keyCode == 53 { escapeHandler?(); return }
+        if event.type == .keyUp && event.keyCode == 49 && keyUpHandler?(event) == true { return }
+        super.sendEvent(event)
+    }
     override func keyDown(with event: NSEvent) { if keyHandler?(event) != true { super.keyDown(with: event) } }
     override func performKeyEquivalent(with event: NSEvent) -> Bool { keyHandler?(event) == true || super.performKeyEquivalent(with: event) }
     /// Menu routing (Edit > Copy) lands here when the canvas is the first responder.
@@ -23,10 +32,21 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
     private var textCancelled = false
     private(set) var renderedImage: CGImage?
     var onColorChange: (() -> Void)?
-    var tool: AnnotationTool = .arrow
+    var tool: AnnotationTool = .arrow { didSet { window?.invalidateCursorRects(for: self); needsDisplay = true } }
+    var temporaryPan = false { didSet { window?.invalidateCursorRects(for: self); needsDisplay = true } }
+    private var isPanning: Bool { tool == .pan || temporaryPan }
+    private var panOffset = CGPoint.zero
+    private var panStartOffset = CGPoint.zero
+    private var panDragging = false
+    private var originalItem: AnnotationItem?
+    private var previewItem: AnnotationItem?
+    private var dragHandle: AnnotationHandle?
+    private var editingItem: AnnotationItem?
+    override func resetCursorRects() { addCursorRect(bounds, cursor: isPanning ? (panDragging ? .closedHand : .openHand) : (tool == .select ? .arrow : .crosshair)) }
+    override func cancelOperation(_ sender: Any?) { (window as? EditorWindow)?.escapeHandler?() }
     var color: AnnotationColor = .red { didSet { onColorChange?() } }
     var stroke: CGFloat = 3
-    var zoom: CGFloat? = nil { didSet { needsDisplay = true } }
+    var zoom: CGFloat? = nil { didSet { clampPan(); needsDisplay = true } }
     var selected: UUID?
     var crop: CGRect?
     var onChange: (() -> Void)?
@@ -52,7 +72,13 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
         guard let renderedImage else { return .zero }
         let size = CGSize(width: renderedImage.width, height: renderedImage.height)
         let scale = displayScale
-        return CGRect(x: (bounds.width-size.width*scale)/2, y: (bounds.height-size.height*scale)/2, width: size.width*scale, height: size.height*scale)
+        let offset = AnnotationPan.clamp(panOffset, imageSize: CGSize(width: size.width*scale, height: size.height*scale), viewSize: bounds.size)
+        return CGRect(x: (bounds.width-size.width*scale)/2 + offset.x, y: (bounds.height-size.height*scale)/2 + offset.y, width: size.width*scale, height: size.height*scale)
+    }
+    override func layout() { super.layout(); clampPan() }
+    private func clampPan() {
+        guard let renderedImage else { return }
+        panOffset = AnnotationPan.clamp(panOffset, imageSize: CGSize(width: CGFloat(renderedImage.width)*displayScale, height: CGFloat(renderedImage.height)*displayScale), viewSize: bounds.size)
     }
     // Rendered pixels use the same bottom-left origin as the document and AppKit.
     private func pixel(_ point: NSPoint) -> CGPoint {
@@ -98,11 +124,29 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
         NSColor(calibratedWhite: 0.12, alpha: 1).setFill(); bounds.fill()
         if showsCheckerboard { drawCheckerboard(in: imageRect) }
         var displayed = renderedImage
-        if let a = activeItem() {
+        if let previewItem {
+            var preview = document; preview.updateAnnotation(previewItem)
+            displayed = AnnotationRenderer.render(baseImage: image, document: preview)
+        } else if let a = activeItem() {
             var preview = document; preview.addAnnotation(a)
             displayed = AnnotationRenderer.render(baseImage: image, document: preview)
         }
         if let displayed { NSImage(cgImage: displayed, size: NSSize(width: displayed.width, height: displayed.height)).draw(in: imageRect) }
+        if tool == .select, let item = previewItem ?? document.annotations.first(where: { $0.id == selected }) {
+            let handles = AnnotationGeometry.handles(of: item)
+            let r = AnnotationGeometry.bounds(of: item)
+            let corners = [CGPoint(x:r.minX,y:r.minY), CGPoint(x:r.maxX,y:r.minY), CGPoint(x:r.maxX,y:r.maxY), CGPoint(x:r.minX,y:r.maxY)].map { viewPoint(documentToRendered($0)) }
+            let outline = NSBezierPath()
+            if handles.count == 2 { outline.move(to: viewPoint(documentToRendered(handles[0].1))); outline.line(to: viewPoint(documentToRendered(handles[1].1))) }
+            else { outline.move(to: corners[0]); for corner in corners.dropFirst() { outline.line(to: corner) }; outline.close() }
+            NSColor.white.setStroke(); outline.lineWidth = 3; outline.stroke()
+            EditorPalette.primary.setStroke(); outline.lineWidth = 1.5; outline.stroke()
+            for (_, point) in handles {
+                let p = viewPoint(documentToRendered(point))
+                let handle = NSBezierPath(ovalIn: NSRect(x:p.x-4,y:p.y-4,width:8,height:8))
+                NSColor.white.setFill(); handle.fill(); EditorPalette.primary.setStroke(); handle.lineWidth = 1.5; handle.stroke()
+            }
+        }
         if let crop {
             let a = viewPoint(crop.origin), b = viewPoint(CGPoint(x: crop.maxX, y: crop.maxY))
             NSColor.systemYellow.setStroke(); let path = NSBezierPath(rect: NSRect(x: a.x, y: a.y, width: b.x-a.x, height: b.y-a.y)); path.lineWidth = 2; path.stroke()
@@ -158,8 +202,14 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
     }
     /// Maps a document point back to rendered-image pixels for overlays. Falls back to the point when the image is untransformed.
     private func documentToRendered(_ point: CGPoint) -> CGPoint {
-        guard document.rotationSteps == 0, !document.backdrop.enabled, document.cropRect == nil else { return point }
-        return point
+        let r = sourceRect, padding = document.backdrop.enabled ? max(0, document.backdrop.padding) : 0
+        let x = point.x-r.minX, y = point.y-r.minY
+        switch document.rotationSteps {
+        case 1: return CGPoint(x: y+padding, y: r.width-x+padding)
+        case 2: return CGPoint(x: r.width-x+padding, y: r.height-y+padding)
+        case 3: return CGPoint(x: r.height-y+padding, y: x+padding)
+        default: return CGPoint(x: x+padding, y: y+padding)
+        }
     }
     func replaceBase(with image: CGImage) {
         bases.append(image)
@@ -199,13 +249,23 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
     override func mouseDown(with event: NSEvent) {
         if textField != nil { commitText(cancel: false) }
         window?.makeFirstResponder(self)
-        let location = convert(event.locationInWindow, from: nil); guard imageRect.contains(location) else { return }
+        let location = convert(event.locationInWindow, from: nil)
+        if isPanning { dragStartView = location; panStartOffset = panOffset; panDragging = true; window?.invalidateCursorRects(for: self); NSCursor.closedHand.set(); return }
+        guard imageRect.contains(location) else { if tool == .select { selected = nil; needsDisplay = true }; return }
         let renderedPoint = pixel(location)
         let p = tool == .crop ? renderedPoint : documentPoint(renderedPoint)
         dragStartView = location
         brushCursor = location
         switch tool {
-        case .select: selected = document.hitTest(point: p)
+        case .select:
+            let existing = document.annotations.first { $0.id == selected }
+            dragHandle = existing.flatMap { AnnotationGeometry.hitHandle(of: $0, point: p, tolerance: 8 / displayScale) }
+            if dragHandle == nil { selected = document.hitTest(point: p, tolerance: 5 / displayScale) }
+            originalItem = document.annotations.first { $0.id == selected }
+            if event.clickCount == 2, let item = originalItem, case let .text(origin, _, _, _) = item.kind {
+                beginText(at: viewPoint(documentToRendered(origin)), origin: origin, item: item)
+                originalItem = nil
+            }
         case .eyedropper: sample(renderedPoint)
         case .counter: document.addAnnotation(AnnotationItem(kind: .counter(center: p, number: document.nextCounterNumber), color: color, strokeWidth: stroke))
         case .text: beginText(at: location, origin: p)
@@ -221,13 +281,18 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
         needsDisplay = true
         onChange?()
     }
-    private func beginText(at location: CGPoint, origin: CGPoint) {
+    private func beginText(at location: CGPoint, origin: CGPoint, item: AnnotationItem? = nil) {
+        editingItem = item
         textField?.removeFromSuperview()
-        let size = AnnotationBrush.textSize(forStroke: stroke) * max(displayScale, 0.5)
+        let fontSize: CGFloat
+        if let item, case let .text(_, _, size, _) = item.kind { fontSize = size } else { fontSize = AnnotationBrush.textSize(forStroke: stroke) }
+        let size = fontSize * max(displayScale, 0.5)
         let field = NSTextField(frame: NSRect(x: location.x, y: location.y - 4, width: max(220, size * 10), height: size + 14))
         field.delegate = self
         field.font = .systemFont(ofSize: size, weight: .semibold)
-        field.textColor = NSColor(srgbRed: color.r, green: color.g, blue: color.b, alpha: 1)
+        let textColor = item?.color ?? color
+        field.textColor = NSColor(srgbRed: textColor.r, green: textColor.g, blue: textColor.b, alpha: 1)
+        if let item, case let .text(_, text, _, _) = item.kind { field.stringValue = text }
         field.drawsBackground = true
         field.backgroundColor = NSColor.black.withAlphaComponent(0.28)
         field.isBordered = false
@@ -245,15 +310,29 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
         let value = field.stringValue
         let origin = textOrigin
         field.removeFromSuperview(); textField = nil; textOrigin = nil
-        if !cancel, let origin, !value.isEmpty {
-            document.addAnnotation(AnnotationItem(kind: .text(origin: origin, text: value, fontSize: AnnotationBrush.textSize(forStroke: stroke), hasBackground: false), color: color, strokeWidth: stroke))
+        if !cancel, let origin {
+            if var item = editingItem, case let .text(_, _, size, background) = item.kind {
+                if value.isEmpty { document.removeAnnotation(item.id); selected = nil }
+                else { item.kind = .text(origin: origin, text: value, fontSize: size, hasBackground: background); document.updateAnnotation(item) }
+            } else if !value.isEmpty {
+                document.addAnnotation(AnnotationItem(kind: .text(origin: origin, text: value, fontSize: AnnotationBrush.textSize(forStroke: stroke), hasBackground: false), color: color, strokeWidth: stroke))
+            }
         }
+        editingItem = nil
         needsDisplay = true
         onChange?()
     }
     override func mouseDragged(with event: NSEvent) {
         let location = convert(event.locationInWindow, from: nil)
         brushCursor = location
+        if panDragging, let start = dragStartView {
+            panOffset = CGPoint(x: panStartOffset.x+location.x-start.x, y: panStartOffset.y+location.y-start.y); clampPan(); needsDisplay = true; return
+        }
+        if let item = originalItem, let startView = dragStartView {
+            let p = documentPoint(pixel(location)), initial = documentPoint(pixel(startView))
+            previewItem = dragHandle.map { AnnotationGeometry.resized(item, handle: $0, to: p) } ?? AnnotationGeometry.translated(item, by: CGPoint(x:p.x-initial.x,y:p.y-initial.y))
+            needsDisplay = true; return
+        }
         guard let start else { needsDisplay = true; return }
         let renderedPoint = pixel(location)
         let p = tool == .crop || tool == .cutout ? renderedPoint : documentPoint(renderedPoint)
@@ -271,6 +350,9 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
     }
     override func mouseUp(with event: NSEvent) {
+        if panDragging { panDragging = false; dragStartView = nil; window?.invalidateCursorRects(for: self); NSCursor.openHand.set(); return }
+        if let item = previewItem { document.updateAnnotation(item) }
+        if originalItem != nil { originalItem = nil; previewItem = nil; dragHandle = nil; dragStartView = nil; needsDisplay = true; onChange?(); return }
         // Ignore accidental clicks so they never leave a stray arrowhead or 1px box.
         let endView = convert(event.locationInWindow, from: nil)
         let tooSmall = AnnotationDragThreshold.requiresDrag(tool) && dragStartView.map { !AnnotationDragThreshold.isDrag(from: $0, to: endView) } ?? false
@@ -493,13 +575,14 @@ private func makeLabel(_ size: CGFloat, color: NSColor) -> NSTextField {
 public final class AnnotationEditorWindowController: NSWindowController, NSWindowDelegate {
     private static var open: [AnnotationEditorWindowController] = []
     private static let toolSymbols: [AnnotationTool: String] = [
-        .select: "cursorarrow", .arrow: "arrow.up.right", .rectangle: "rectangle", .ellipse: "circle", .line: "line.diagonal",
+        .select: "cursorarrow", .pan: "hand.raised", .arrow: "arrow.up.right", .rectangle: "rectangle", .ellipse: "circle", .line: "line.diagonal",
         .pen: "pencil.tip", .highlighter: "highlighter", .text: "character.textbox", .counter: "1.circle",
         .pixelate: "square.grid.3x3.fill", .blur: "drop.fill", .erase: "eraser", .spotlight: "viewfinder",
         .mosaicBrush: "paintbrush.pointed", .cutout: "scissors",
         .crop: "crop", .ruler: "ruler", .eyedropper: "eyedropper",
     ]
     private static let toolGroups: [[AnnotationTool]] = [
+        [.select, .pan],
         [.arrow, .rectangle, .pen, .text],
         [.erase, .pixelate, .mosaicBrush],
         [.cutout],
@@ -526,7 +609,7 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         let window = EditorWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 750), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         window.title = title ?? "Annotate Screenshot"; window.level = .floating; window.appearance = NSAppearance(named: .darkAqua); window.center()
         window.contentMinSize = NSSize(width: 900, height: 420)
-        super.init(window: window); window.delegate = self; window.keyHandler = { [weak self] in self?.handle($0) ?? false }; window.copyHandler = { [weak self] in self?.performCopyShortcut() ?? false }; buildUI()
+        super.init(window: window); window.delegate = self; window.keyHandler = { [weak self] in self?.handle($0) ?? false }; window.copyHandler = { [weak self] in self?.performCopyShortcut() ?? false }; window.escapeHandler = { [weak self] in self?.escape() }; window.keyUpHandler = { [weak self] in self?.handleKeyUp($0) ?? false }; buildUI()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
     public func windowWillClose(_ notification: Notification) { Self.open.removeAll { $0 === self } }
@@ -600,7 +683,7 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
             row1.topAnchor.constraint(equalTo: topBar.topAnchor, constant: 6), row1.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 12), row1.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -12),
             row1.heightAnchor.constraint(equalToConstant: 32),
             history.leadingAnchor.constraint(equalTo: row1.leadingAnchor), history.centerYAnchor.constraint(equalTo: row1.centerYAnchor),
-            tools.centerXAnchor.constraint(equalTo: row1.centerXAnchor), tools.centerYAnchor.constraint(equalTo: row1.centerYAnchor),
+            tools.centerXAnchor.constraint(equalTo: row1.centerXAnchor, constant: -55), tools.centerYAnchor.constraint(equalTo: row1.centerYAnchor),
             tools.leadingAnchor.constraint(greaterThanOrEqualTo: history.trailingAnchor, constant: 12),
             actions.trailingAnchor.constraint(equalTo: row1.trailingAnchor), actions.centerYAnchor.constraint(equalTo: row1.centerYAnchor),
             actions.leadingAnchor.constraint(greaterThanOrEqualTo: tools.trailingAnchor, constant: 12),
@@ -632,15 +715,30 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         for (index, button) in strokeButtons.enumerated() { button.isSelectedDot = Self.strokeWidths[index] == canvas.stroke }
         undoButton.isEnabled = canvas.document.canUndo
         redoButton.isEnabled = canvas.document.canRedo
-        showHint(for: nil)
+        showHint(for: nil); updateCutoutBanner()
         if let image = canvas.renderedImage { sizeLabel.stringValue = "\(image.width) × \(image.height) px" }
         zoomLabel.stringValue = "\(Int((canvas.displayScale * 100).rounded()))%"
     }
 
     private func setTool(_ tool: AnnotationTool) { canvas.tool = tool; refreshChrome() }
     @objc private func selectTool(_ sender: NSButton) { setTool(AnnotationTool.allCases[sender.tag]) }
-    @objc private func selectColor(_ sender: NSButton) { canvas.color = AnnotationColor.palette[sender.tag] }
-    @objc private func strokeChanged(_ sender: NSButton) { canvas.stroke = Self.strokeWidths[sender.tag]; refreshChrome() }
+    @objc private func selectColor(_ sender: NSButton) {
+        canvas.color = AnnotationColor.palette[sender.tag]
+        if let id = canvas.selected, var item = canvas.document.annotations.first(where: { $0.id == id }) { item.color = canvas.color; canvas.document.updateAnnotation(item); refreshChrome() }
+    }
+    @objc private func strokeChanged(_ sender: NSButton) {
+        canvas.stroke = Self.strokeWidths[sender.tag]
+        if let id = canvas.selected, var item = canvas.document.annotations.first(where: { $0.id == id }) {
+            switch item.kind {
+            case let .text(origin, text, _, background): item.kind = .text(origin: origin, text: text, fontSize: AnnotationBrush.textSize(forStroke: canvas.stroke), hasBackground: background)
+            case .eraserStroke: item.strokeWidth = AnnotationBrush.eraserWidth(forStroke: canvas.stroke)
+            case .mosaicBrush: item.strokeWidth = AnnotationBrush.mosaicWidth(forStroke: canvas.stroke)
+            default: item.strokeWidth = canvas.stroke
+            }
+            canvas.document.updateAnnotation(item)
+        }
+        refreshChrome()
+    }
     @objc private func backdrop() { var b = canvas.document.backdrop; if !b.enabled { b.enabled = true } else if let i = BackdropPreset.allCases.firstIndex(of: b.preset), i+1 < BackdropPreset.allCases.count { b.preset = BackdropPreset.allCases[i+1] } else { b.enabled = false }; canvas.document.setBackdrop(b); canvas.needsDisplay = true; refreshChrome() }
     @objc private func rotateImage() { canvas.document.rotateClockwise(); canvas.needsDisplay = true; refreshChrome() }
     @objc private func undo() { canvas.document.undo(); canvas.needsDisplay = true; refreshChrome() }
@@ -652,6 +750,13 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
     @objc private func pin() { if let image = rendered() { PinnedImageWindowController.show(image: NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))) } }
     private var pendingCutout: CGImage?
     private var cutoutPill: NSStackView?
+    private var cutoutBanner: NSTextField?
+    private var cutoutMessage = "Drag a box around an object or click it to cut out"
+    private var cutoutRequestID = 0
+    private func updateCutoutBanner() {
+        cutoutBanner?.stringValue = cutoutMessage
+        cutoutBanner?.isHidden = canvas.tool != .cutout || pendingCutout != nil
+    }
 
     private func installCutoutPill() {
         guard let root = window?.contentView else { return }
@@ -671,20 +776,43 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
             pill.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -40),
         ])
         cutoutPill = pill
+        let banner = NSTextField(labelWithString: cutoutMessage)
+        banner.font = .systemFont(ofSize: 12, weight: .medium); banner.textColor = EditorPalette.text
+        banner.alignment = .center; banner.wantsLayer = true
+        banner.layer?.backgroundColor = EditorPalette.bar.cgColor; banner.layer?.cornerRadius = 9
+        banner.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(banner)
+        NSLayoutConstraint.activate([
+            banner.centerXAnchor.constraint(equalTo: canvas.centerXAnchor),
+            banner.topAnchor.constraint(equalTo: canvas.topAnchor, constant: 14),
+            banner.widthAnchor.constraint(greaterThanOrEqualToConstant: 360),
+            banner.heightAnchor.constraint(equalToConstant: 32),
+        ])
+        cutoutBanner = banner; updateCutoutBanner()
     }
 
     private func runCutout(selection: CGRect, click: Bool) {
         guard let image = canvas.renderedImage else { return }
+        cutoutRequestID += 1
+        let requestID = cutoutRequestID
+        cutoutMessage = "Detecting subject…"; updateCutoutBanner()
         let region = SubjectCutout.paddedRegion(selection, padding: 16, imageSize: CGSize(width: image.width, height: image.height))
         DispatchQueue.global(qos: .userInitiated).async {
             let result = SubjectCutout.extract(from: image, selection: click ? selection : region, click: click)
             DispatchQueue.main.async {
-                guard let result else { FloatingToast.show("No subject found"); return }
+                guard requestID == self.cutoutRequestID else { return }
+                guard let result else {
+                    self.cutoutMessage = "No object detected — try dragging a box around the subject"; self.updateCutoutBanner()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                        guard requestID == self.cutoutRequestID else { return }
+                        self.cutoutMessage = "Drag a box around an object or click it to cut out"; self.updateCutoutBanner()
+                    }
+                    return
+                }
                 self.pendingCutout = result.image
                 self.canvas.cutoutPreview = self.highlight(mask: result.mask, size: CGSize(width: image.width, height: image.height))
                 self.canvas.cutoutBox = result.bounds
                 self.canvas.needsDisplay = true
-                self.cutoutPill?.isHidden = false
+                self.cutoutPill?.isHidden = false; self.updateCutoutBanner()
             }
         }
     }
@@ -703,7 +831,7 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         canvas.replaceBase(with: image)
         pendingCutout = nil
         cutoutPill?.isHidden = true
-        refreshChrome()
+        updateCutoutBanner(); refreshChrome()
     }
     @objc private func copyCutoutAndClose() {
         guard let image = pendingCutout, let data = AnnotationRenderer.encodePNG(image) else { return }
@@ -714,9 +842,11 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         window?.close()
     }
     @objc private func cancelCutout() {
+        cutoutRequestID += 1
         pendingCutout = nil
+        cutoutMessage = "Drag a box around an object or click it to cut out"
         canvas.clearCutoutPreview()
-        cutoutPill?.isHidden = true
+        cutoutPill?.isHidden = true; updateCutoutBanner()
     }
 
     /// ⌘C: copies selected text while editing, otherwise copies the image (or pending cutout) and closes.
@@ -743,26 +873,37 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         let panel = NSSavePanel(); panel.nameFieldStringValue = filename; panel.allowedContentTypes = [.png]
         panel.beginSheetModal(for: window!) { response in if response == .OK, let url = panel.url { do { try data.write(to: url); FloatingToast.show("Saved \(url.lastPathComponent)") } catch { FloatingToast.show("Could not save image") } } }
     }
+    private func escape() {
+        switch EditorEscapeCommand.action(isEditingText: canvas.isEditingText, hasCutout: pendingCutout != nil) {
+        case .cancelText: canvas.commitText(cancel: true); window?.makeFirstResponder(canvas)
+        case .cancelCutout: cancelCutout()
+        case .closeWindow: window?.close()
+        }
+    }
+    private func handleKeyUp(_ event: NSEvent) -> Bool {
+        if event.keyCode == 49 && canvas.temporaryPan { canvas.temporaryPan = false; refreshChrome(); return true }
+        return false
+    }
     private func handle(_ event: NSEvent) -> Bool {
+        if event.keyCode == 53 { escape(); return true }
         let key = event.charactersIgnoringModifiers?.lowercased() ?? "", command = event.modifierFlags.contains(.command)
         let flags = event.modifierFlags
         if EditorCopyCommand.isCopyShortcut(keyCode: event.keyCode, charactersIgnoringModifiers: event.charactersIgnoringModifiers, command: command, shift: flags.contains(.shift), option: flags.contains(.option), control: flags.contains(.control)) {
             return performCopyShortcut()
         }
-        if window?.firstResponder is NSTextView { return false }
+        if canvas.isEditingText || window?.firstResponder is NSTextView || window?.firstResponder is NSTextField { return false }
+        if event.keyCode == 49 && !command && canvas.tool != .text { if !event.isARepeat { canvas.temporaryPan = true }; return true }
         defer { refreshChrome() }
         if command {
             switch key { case "z": if event.modifierFlags.contains(.shift) { redo() } else { undo() }; case "e": ocr(); case "s": saveImage(); case "+", "=": canvas.zoom = (canvas.zoom ?? 1)*1.25; case "-": canvas.zoom = (canvas.zoom ?? 1)/1.25; case "0": canvas.zoom = 1; case "1": canvas.zoom = nil; default: return false }; return true
-        }
-        if event.keyCode == 53 {
-            if pendingCutout != nil { cancelCutout(); return true }
-            canvas.crop = nil; canvas.needsDisplay = true; return true
         }
         if event.keyCode == 36, pendingCutout != nil { extractCutout(); return true }
         if event.keyCode == 36, let crop = canvas.crop, !crop.isEmpty { canvas.applySelectedCrop(); return true }
         if event.keyCode == 51 || event.keyCode == 117 { if let selected = canvas.selected { canvas.document.removeAnnotation(selected); canvas.selected = nil; canvas.needsDisplay = true }; return true }
         if event.keyCode == 48 { canvas.sampleMouse(); return true }
-        let shortcuts: [String: AnnotationTool] = ["g": .mosaicBrush, "k": .cutout, "v": .select, "a": .arrow, "l": .line, "r": .rectangle, "o": .ellipse, "p": .pen, "h": .highlighter, "s": .spotlight, "m": .pixelate, "b": .blur, "x": .erase, "t": .text, "n": .counter, "1": .counter, "c": .crop, "u": .ruler, "i": .eyedropper]
+        let shortcuts: [String: AnnotationTool] = ["g": .mosaicBrush, "k": .cutout, "v": .select, "a": .arrow, "l": .line, "r": .rectangle, "o": .ellipse, "p": .pen, "h": .pan, "s": .spotlight, "m": .pixelate, "b": .blur, "x": .erase, "t": .text, "n": .counter, "1": .counter, "c": .crop, "u": .ruler, "i": .eyedropper]
+        if event.keyCode == 9 { setTool(.select); return true }
+        if event.keyCode == 4 { setTool(.pan); return true }
         if let tool = shortcuts[key] { setTool(tool); return true }; return false
     }
 }

@@ -1,8 +1,9 @@
 import CoreGraphics
+import CoreText
 import Foundation
 
 public enum AnnotationTool: String, CaseIterable, Codable, Sendable {
-    case select, arrow, line, rectangle, ellipse, pen, highlighter, spotlight, pixelate, blur, erase, text, counter, crop, ruler, eyedropper, mosaicBrush, cutout
+    case select, pan, arrow, line, rectangle, ellipse, pen, highlighter, spotlight, pixelate, blur, erase, text, counter, crop, ruler, eyedropper, mosaicBrush, cutout
     public var displayName: String {
         switch self {
         case .pixelate: return "Mosaic"
@@ -14,8 +15,8 @@ public enum AnnotationTool: String, CaseIterable, Codable, Sendable {
     }
     public var shortcutHint: String {
         switch self {
-        case .select: return "V"; case .arrow: return "A"; case .line: return "L"; case .rectangle: return "R"
-        case .ellipse: return "O"; case .pen: return "P"; case .highlighter: return "H"; case .spotlight: return "S"
+        case .select: return "V"; case .pan: return "H"; case .arrow: return "A"; case .line: return "L"; case .rectangle: return "R"
+        case .ellipse: return "O"; case .pen: return "P"; case .highlighter: return ""; case .spotlight: return "S"
         case .pixelate: return "M"; case .blur: return "B"; case .erase: return "X"; case .text: return "T"
         case .counter: return "N"; case .crop: return "C"; case .ruler: return "U"; case .eyedropper: return "I"
         case .mosaicBrush: return "G"; case .cutout: return "K"
@@ -23,7 +24,8 @@ public enum AnnotationTool: String, CaseIterable, Codable, Sendable {
     }
     public var usageHint: String {
         switch self {
-        case .select: return "Click an annotation to select it, then press Delete"
+        case .select: return "Click an annotation to select, move, or resize it"
+        case .pan: return "Drag to pan the image"
         case .arrow: return "Drag to draw an arrow"
         case .line: return "Drag to draw a line"
         case .rectangle: return "Drag to draw a rectangle"
@@ -159,7 +161,7 @@ public struct AnnotationDocument: Equatable, Sendable {
             case let .pen(points), let .highlighter(points), let .eraserStroke(points, _), let .mosaicBrush(points, _): return zip(points, points.dropFirst()).contains { lineHit($0, $1, t) } || (points.count == 1 && lineHit(points[0], points[0], t))
             case let .rectangle(rect,_), let .ellipse(rect), let .spotlight(rect), let .pixelate(rect,_), let .blur(rect,_), let .erase(rect,_): return rect.standardized.insetBy(dx: -t, dy: -t).contains(point)
             case let .counter(center,_): return hypot(point.x-center.x, point.y-center.y) <= max(12, item.strokeWidth * 4) + tolerance
-            case let .text(origin,text,size,_): return CGRect(x: origin.x, y: origin.y, width: CGFloat(text.count) * size, height: size * 1.5).insetBy(dx: -t, dy: -t).contains(point)
+            case .text: return AnnotationGeometry.bounds(of: item).insetBy(dx: -t, dy: -t).contains(point)
             }
         }?.id
     }
@@ -208,5 +210,103 @@ public enum EditorCopyCommand {
     public static func action(isEditingText: Bool, selectedTextLength: Int, hasCutout: Bool) -> EditorCopyAction {
         if isEditingText && selectedTextLength > 0 { return .copySelectedText }
         return hasCutout ? .copyCutoutAndClose : .copyImageAndClose
+    }
+}
+
+public enum EditorEscapeAction: Equatable { case cancelText, cancelCutout, closeWindow }
+public enum EditorEscapeCommand {
+    public static func action(isEditingText: Bool, hasCutout: Bool) -> EditorEscapeAction {
+        if isEditingText { return .cancelText }
+        return hasCutout ? .cancelCutout : .closeWindow
+    }
+}
+
+public enum AnnotationPan {
+    public static func clamp(_ offset: CGPoint, imageSize: CGSize, viewSize: CGSize) -> CGPoint {
+        let x = max(0, (imageSize.width - viewSize.width) / 2)
+        let y = max(0, (imageSize.height - viewSize.height) / 2)
+        return CGPoint(x: min(x, max(-x, offset.x)), y: min(y, max(-y, offset.y)))
+    }
+}
+
+public enum AnnotationHandle: CaseIterable { case start, end, bottomLeft, bottomRight, topLeft, topRight }
+
+public enum AnnotationGeometry {
+    public static func bounds(of item: AnnotationItem) -> CGRect {
+        func pointsBounds(_ points: [CGPoint]) -> CGRect {
+            guard let first = points.first else { return .zero }
+            return points.dropFirst().reduce(CGRect(origin: first, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
+        }
+        switch item.kind {
+        case let .arrow(a,b), let .line(a,b), let .ruler(a,b): return CGRect(x: min(a.x,b.x), y: min(a.y,b.y), width: abs(a.x-b.x), height: abs(a.y-b.y))
+        case let .rectangle(r,_), let .ellipse(r), let .spotlight(r), let .pixelate(r,_), let .blur(r,_), let .erase(r,_): return r.standardized
+        case let .pen(p), let .highlighter(p), let .eraserStroke(p,_), let .mosaicBrush(p,_): return pointsBounds(p).insetBy(dx: -item.strokeWidth/2, dy: -item.strokeWidth/2)
+        case let .text(origin,text,size,background):
+            let font = CTFontCreateWithName("Helvetica" as CFString, max(1, size), nil)
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]))
+            let b = CTLineGetBoundsWithOptions(line, [])
+            let rect = CGRect(x: origin.x + b.minX, y: origin.y + b.minY, width: max(1, b.width), height: max(1, b.height))
+            return background ? rect.insetBy(dx: -5, dy: -4) : rect
+        case let .counter(center,_): let r = max(12, item.strokeWidth*4); return CGRect(x: center.x-r, y: center.y-r, width: r*2, height: r*2)
+        }
+    }
+    public static func handles(of item: AnnotationItem) -> [(AnnotationHandle, CGPoint)] {
+        switch item.kind {
+        case let .arrow(a,b), let .line(a,b), let .ruler(a,b): return [(.start,a), (.end,b)]
+        default:
+            let r = bounds(of: item)
+            return [(.bottomLeft, CGPoint(x:r.minX,y:r.minY)), (.bottomRight, CGPoint(x:r.maxX,y:r.minY)), (.topLeft, CGPoint(x:r.minX,y:r.maxY)), (.topRight, CGPoint(x:r.maxX,y:r.maxY))]
+        }
+    }
+    public static func hitHandle(of item: AnnotationItem, point: CGPoint, tolerance: CGFloat) -> AnnotationHandle? {
+        handles(of: item).first { hypot($0.1.x-point.x, $0.1.y-point.y) <= tolerance }?.0
+    }
+    public static func translated(_ item: AnnotationItem, by delta: CGPoint) -> AnnotationItem {
+        transform(item, point: { CGPoint(x: $0.x+delta.x, y: $0.y+delta.y) }, scale: 1)
+    }
+    public static func resized(_ item: AnnotationItem, handle: AnnotationHandle, to point: CGPoint) -> AnnotationItem {
+        var result = item
+        switch item.kind {
+        case let .arrow(a,b): result.kind = .arrow(start: handle == .start ? point : a, end: handle == .end ? point : b); return result
+        case let .line(a,b): result.kind = .line(start: handle == .start ? point : a, end: handle == .end ? point : b); return result
+        case let .ruler(a,b): result.kind = .ruler(start: handle == .start ? point : a, end: handle == .end ? point : b); return result
+        default: break
+        }
+        let r = bounds(of: item)
+        let opposite: CGPoint
+        switch handle {
+        case .bottomLeft: opposite = CGPoint(x:r.maxX,y:r.maxY)
+        case .bottomRight: opposite = CGPoint(x:r.minX,y:r.maxY)
+        case .topLeft: opposite = CGPoint(x:r.maxX,y:r.minY)
+        case .topRight: opposite = CGPoint(x:r.minX,y:r.minY)
+        default: return item
+        }
+        let xSign: CGFloat = (handle == .bottomLeft || handle == .topLeft) ? -1 : 1
+        let ySign: CGFloat = (handle == .bottomLeft || handle == .bottomRight) ? -1 : 1
+        let xScale = max(0.05, (point.x-opposite.x)*xSign/max(r.width, 0.001))
+        let yScale = max(0.05, (point.y-opposite.y)*ySign/max(r.height, 0.001))
+        return transform(item, point: { CGPoint(x: opposite.x+($0.x-opposite.x)*xScale, y: opposite.y+($0.y-opposite.y)*yScale) }, scale: max(0.05, (xScale+yScale)/2))
+    }
+    private static func transform(_ item: AnnotationItem, point f: (CGPoint) -> CGPoint, scale: CGFloat) -> AnnotationItem {
+        var result = item
+        func rect(_ r: CGRect) -> CGRect { let a = f(r.origin), b = f(CGPoint(x:r.maxX,y:r.maxY)); return CGRect(x:a.x,y:a.y,width:b.x-a.x,height:b.y-a.y).standardized }
+        switch item.kind {
+        case let .arrow(a,b): result.kind = .arrow(start:f(a),end:f(b))
+        case let .line(a,b): result.kind = .line(start:f(a),end:f(b))
+        case let .ruler(a,b): result.kind = .ruler(start:f(a),end:f(b))
+        case let .rectangle(r,c): result.kind = .rectangle(rect:rect(r),cornerRadius:c)
+        case let .ellipse(r): result.kind = .ellipse(rect:rect(r))
+        case let .spotlight(r): result.kind = .spotlight(rect:rect(r))
+        case let .pixelate(r,s): result.kind = .pixelate(rect:rect(r),scale:s)
+        case let .blur(r,s): result.kind = .blur(rect:rect(r),radius:s)
+        case let .erase(r,c): result.kind = .erase(rect:rect(r),fillColor:c)
+        case let .pen(p): result.kind = .pen(points:p.map(f))
+        case let .highlighter(p): result.kind = .highlighter(points:p.map(f))
+        case let .eraserStroke(p,c): result.kind = .eraserStroke(points:p.map(f),fillColor:c)
+        case let .mosaicBrush(p,s): result.kind = .mosaicBrush(points:p.map(f),scale:s)
+        case let .text(o,t,s,b): result.kind = .text(origin:f(o),text:t,fontSize:max(1,s*scale),hasBackground:b)
+        case let .counter(c,n): result.kind = .counter(center:f(c),number:n); result.strokeWidth *= scale
+        }
+        return result
     }
 }
