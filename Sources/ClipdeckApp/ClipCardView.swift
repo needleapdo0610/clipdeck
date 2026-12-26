@@ -25,6 +25,13 @@ public final class ClipCardView: FirstClickView {
     public var onTogglePinboard: ((String) -> Void)?
     public var pinboardsProvider: (() -> [Pinboard])?
 
+    weak var dragDelegate: ClipDragDelegate?
+    var isDragPlaceholder = false
+    var placeholderOverlay: NSView?
+    private var dragStartPoint: NSPoint?
+    private var didStartDrag = false
+    private var pendingClickPaste: Bool?
+
     public init(item: ClipItem, index: Int, isSelected: Bool, maskSecrets: Bool) {
         self.item = item
         self.index = index
@@ -63,7 +70,7 @@ public final class ClipCardView: FirstClickView {
         dot.translatesAutoresizingMaskIntoConstraints = false
 
         let badge = NSTextField(labelWithString: "")
-        badge.attributedStringValue = NordTheme.trackedMicroLabel(item.badgeLabel, color: accent.withAlphaComponent(0.92), size: 9.0)
+        badge.attributedStringValue = NordTheme.trackedMicroLabel(item.isGIF ? "GIF" : item.badgeLabel, color: accent.withAlphaComponent(0.92), size: 9.0)
         badge.lineBreakMode = .byTruncatingTail
         badge.translatesAutoresizingMaskIntoConstraints = false
 
@@ -188,9 +195,9 @@ public final class ClipCardView: FirstClickView {
             quickActionsStack.centerYAnchor.constraint(equalTo: footer.centerYAnchor)
         ])
 
+        addSubview(body)
         addSubview(header)
         addSubview(divider)
-        addSubview(body)
         addSubview(footer)
 
         NSLayoutConstraint.activate([
@@ -203,15 +210,26 @@ public final class ClipCardView: FirstClickView {
             divider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             divider.heightAnchor.constraint(equalToConstant: 1),
 
-            body.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 8),
-            body.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            body.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            body.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -6),
+            body.topAnchor.constraint(equalTo: item.kind == .image ? topAnchor : divider.bottomAnchor, constant: item.kind == .image ? 0 : 8),
+            body.leadingAnchor.constraint(equalTo: leadingAnchor, constant: item.kind == .image ? 0 : 12),
+            body.trailingAnchor.constraint(equalTo: trailingAnchor, constant: item.kind == .image ? 0 : -12),
+            body.bottomAnchor.constraint(equalTo: item.kind == .image ? bottomAnchor : footer.topAnchor, constant: item.kind == .image ? 0 : -6),
 
             footer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             footer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             footer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9)
         ])
+
+        if item.kind == .image {
+            // Punchy meme/GIF cards: preview fills the card, chrome floats on top.
+            divider.isHidden = true
+            for chrome in [header, footer] {
+                chrome.wantsLayer = true
+                chrome.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.48).cgColor
+                chrome.layer?.cornerRadius = 8
+                chrome.layer?.cornerCurve = .continuous
+            }
+        }
     }
 
     private func buildBodyView() -> NSView {
@@ -375,6 +393,7 @@ public final class ClipCardView: FirstClickView {
 
         let imgView = NSImageView()
         imgView.imageScaling = .scaleProportionallyUpOrDown
+        imgView.animates = item.isGIF
         imgView.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(imgView)
 
@@ -385,14 +404,44 @@ public final class ClipCardView: FirstClickView {
             imgView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         ])
 
-        if let path = item.thumbnailPath ?? item.imagePath {
-            if let cached = MediaCache.shared.cachedThumbnail(path: path) {
+        // GIFs load the original file so NSImageView can animate every frame.
+        if let path = item.isGIF ? item.imagePath : (item.thumbnailPath ?? item.imagePath) {
+            if !item.isGIF, let cached = MediaCache.shared.cachedThumbnail(path: path) {
                 imgView.image = cached
+            } else if item.isGIF {
+                MediaCache.shared.loadThumbnail(path: path) { [weak imgView] img in
+                    imgView?.image = img
+                    imgView?.animates = true
+                }
             } else {
                 MediaCache.shared.loadThumbnail(path: path) { [weak imgView] img in
                     imgView?.image = img
                 }
             }
+        }
+
+        if item.isGIF {
+            let pill = NSView()
+            pill.wantsLayer = true
+            pill.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
+            pill.layer?.cornerRadius = 6
+            pill.layer?.borderWidth = 0.5
+            pill.layer?.borderColor = NordTheme.lavender.withAlphaComponent(0.6).cgColor
+            pill.translatesAutoresizingMaskIntoConstraints = false
+            let lbl = NSTextField(labelWithString: "GIF")
+            lbl.font = NordTheme.monoFont(size: 8.5, weight: .bold)
+            lbl.textColor = NordTheme.lavender
+            lbl.translatesAutoresizingMaskIntoConstraints = false
+            pill.addSubview(lbl)
+            container.addSubview(pill)
+            NSLayoutConstraint.activate([
+                lbl.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 5),
+                lbl.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -5),
+                lbl.topAnchor.constraint(equalTo: pill.topAnchor, constant: 2),
+                lbl.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -2),
+                pill.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 6),
+                pill.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6)
+            ])
         }
 
         if let ocr = item.ocrText, !ocr.isEmpty {
@@ -415,7 +464,7 @@ public final class ClipCardView: FirstClickView {
                 lbl.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -5),
                 lbl.topAnchor.constraint(equalTo: pill.topAnchor, constant: 2),
                 lbl.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -2),
-                pill.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -6),
+                pill.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: item.isGIF ? 46 : 6),
                 pill.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6)
             ])
         }
@@ -532,15 +581,41 @@ public final class ClipCardView: FirstClickView {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        dragStartPoint = event.locationInWindow
+        didStartDrag = false
+        let shift = event.modifierFlags.contains(.shift)
         if event.clickCount >= 2 {
-            onPaste?(event.modifierFlags.contains(.shift))
-        } else {
-            if isSelected {
-                onPaste?(event.modifierFlags.contains(.shift))
-            } else {
-                onSelect?()
-            }
+            pendingClickPaste = nil
+            onPaste?(shift)
+            return
         }
+        // Defer click actions to mouseUp so a press-and-drag can start a drag instead.
+        if isSelected {
+            pendingClickPaste = shift
+        } else {
+            pendingClickPaste = nil
+            onSelect?()
+        }
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        guard let start = dragStartPoint, !didStartDrag else { return }
+        let dx = event.locationInWindow.x - start.x
+        let dy = event.locationInWindow.y - start.y
+        if (dx * dx + dy * dy).squareRoot() >= 3.5 {
+            didStartDrag = true
+            pendingClickPaste = nil
+            beginCardDrag(with: event)
+        }
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        defer {
+            dragStartPoint = nil
+            pendingClickPaste = nil
+        }
+        guard !didStartDrag, let shift = pendingClickPaste else { return }
+        onPaste?(shift)
     }
 
     public override func rightMouseDown(with event: NSEvent) {

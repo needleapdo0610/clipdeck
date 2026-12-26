@@ -135,6 +135,11 @@ public final class DatabaseStore: @unchecked Sendable {
             created_at REAL NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS pinboard_items (
             pinboard_id TEXT NOT NULL,
             clip_id TEXT NOT NULL,
@@ -311,6 +316,10 @@ public final class DatabaseStore: @unchecked Sendable {
             bindings.append(kind.rawValue)
         }
 
+        if query.gifOnly {
+            clauses.append("clips.kind = 'image' AND lower(coalesce(clips.image_path, '')) LIKE '%.gif'")
+        }
+
         var sql = """
         SELECT clips.id, clips.kind, clips.content_hash, clips.text_content, clips.title, clips.subtitle,
                clips.url_host, clips.code_language, clips.color_hex, clips.image_path, clips.thumbnail_path,
@@ -416,12 +425,12 @@ public final class DatabaseStore: @unchecked Sendable {
     // MARK: - Pinboards
 
     @discardableResult
-    public func createPinboard(name: String, colorHex: String = "#88C0D0") throws -> Pinboard {
+    public func createPinboard(id: String = UUID().uuidString, name: String, colorHex: String = "#88C0D0") throws -> Pinboard {
         lock.lock()
         defer { lock.unlock() }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let existing = try listPinboards()
-        let board = Pinboard(name: trimmed, colorHex: colorHex, sortOrder: existing.count)
+        let board = Pinboard(id: id, name: trimmed, colorHex: colorHex, sortOrder: existing.count)
 
         let sql = "INSERT INTO pinboards (id, name, color_hex, sort_order, created_at) VALUES (?, ?, ?, ?, ?);"
         var stmt: OpaquePointer?
@@ -459,6 +468,13 @@ public final class DatabaseStore: @unchecked Sendable {
     public func deletePinboard(id: String) throws {
         lock.lock()
         defer { lock.unlock() }
+        // Unlink clips from this pinboard; the clips themselves stay in history.
+        var unlink: OpaquePointer?
+        if sqlite3_prepare_v2(db, "DELETE FROM pinboard_items WHERE pinboard_id = ?;", -1, &unlink, nil) == SQLITE_OK {
+            sqlite3_bind_text(unlink, 1, id, -1, SQLITE_TRANSIENT)
+            sqlite3_step(unlink)
+        }
+        sqlite3_finalize(unlink)
         let sql = "DELETE FROM pinboards WHERE id = ?;"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
@@ -466,6 +482,80 @@ public final class DatabaseStore: @unchecked Sendable {
         }
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_text(stmt, 1, id, -1, SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw DatabaseError.stepFailed(lastErrorMessage())
+        }
+    }
+
+
+    public func setPinboardColor(id: String, colorHex: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let sql = "UPDATE pinboards SET color_hex = ? WHERE id = ?;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw DatabaseError.prepareFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, colorHex, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, id, -1, SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw DatabaseError.stepFailed(lastErrorMessage())
+        }
+    }
+
+    /// Moves a pinboard by delta positions (-1 left, +1 right) and rewrites sort_order.
+    public func movePinboard(id: String, by delta: Int) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        var boards = try listPinboards()
+        guard let index = boards.firstIndex(where: { $0.id == id }) else { return }
+        let target = index + delta
+        guard delta != 0, target >= 0, target < boards.count else { return }
+        boards.swapAt(index, target)
+        for (order, board) in boards.enumerated() {
+            let sql = "UPDATE pinboards SET sort_order = ? WHERE id = ?;"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+                throw DatabaseError.prepareFailed(lastErrorMessage())
+            }
+            sqlite3_bind_int(stmt, 1, Int32(order))
+            sqlite3_bind_text(stmt, 2, board.id, -1, SQLITE_TRANSIENT)
+            let rc = sqlite3_step(stmt)
+            sqlite3_finalize(stmt)
+            guard rc == SQLITE_DONE else {
+                throw DatabaseError.stepFailed(lastErrorMessage())
+            }
+        }
+    }
+
+    public func metaValue(_ key: String) throws -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        let sql = "SELECT value FROM meta WHERE key = ?;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw DatabaseError.prepareFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, key, -1, SQLITE_TRANSIENT)
+        if sqlite3_step(stmt) == SQLITE_ROW {
+            return columnText(stmt, 0)
+        }
+        return nil
+    }
+
+    public func setMetaValue(_ key: String, _ value: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let sql = "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw DatabaseError.prepareFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, key, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, value, -1, SQLITE_TRANSIENT)
         guard sqlite3_step(stmt) == SQLITE_DONE else {
             throw DatabaseError.stepFailed(lastErrorMessage())
         }

@@ -51,6 +51,14 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
     private var isAnimatingOut = false
+    private var gifFilterActive = false
+    private var isDraggingCard = false
+    private var cardWantsPreviewOnSpace = false
+    private lazy var pinboardEditor = PinboardEditorController(store: store) { [weak self] in
+        self?.reloadData()
+    }
+    private var dragLeftDrawer = false
+    private var dropHighlightLayer: CALayer?
 
     public init(
         store: DatabaseStore,
@@ -87,7 +95,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.hidesOnDeactivate = false
 
-        let host = FirstClickView(frame: panel.contentRect(forFrameRect: panel.frame))
+        let host = DrawerDropHostView(frame: panel.contentRect(forFrameRect: panel.frame))
+        host.dropDelegate = self
         host.wantsLayer = true
         host.layer?.backgroundColor = NSColor.clear.cgColor
         glassView.translatesAutoresizingMaskIntoConstraints = false
@@ -455,6 +464,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             searchText: state.searchQuery,
             kind: state.activeKindFilter,
             pinboardID: state.activePinboardID,
+            gifOnly: gifFilterActive,
             limit: 80
         )
         clips = (try? store.fetchClips(query: query)) ?? []
@@ -494,6 +504,9 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             $0.removeFromSuperview()
         }
 
+        _ = try? ClipImporter.ensureMemesPinboard(in: store)
+        pinboards = (try? store.listPinboards()) ?? pinboards
+
         let allPill = CapsulePillButton(title: "ALL", mono: true, fontSize: 10.5)
         allPill.isSelected = (state.activePinboardID == nil)
         allPill.onClick = { [weak self] in
@@ -509,12 +522,26 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
                 self?.state.activePinboardID = board.id
                 self?.reloadData()
             }
+            pill.dropPinboardID = board.id
+            pill.dropDelegate = self
+            pill.acceptsClipDrops = true
+            pill.onRightClick = { [weak self, weak pill] event in
+                guard let self, let pill else { return }
+                self.showPinboardMenu(for: board, from: pill, event: event)
+            }
             pinboardStack.addArrangedSubview(pill)
         }
 
         let addBtn = CapsulePillButton(title: "+", mono: true, fontSize: 12)
         addBtn.onClick = { [weak self] in self?.promptNewPinboard() }
         pinboardStack.addArrangedSubview(addBtn)
+
+        let editBtn = CapsulePillButton(title: "Edit", mono: true, fontSize: 10.5)
+        editBtn.onClick = { [weak self, weak editBtn] in
+            guard let self, let editBtn else { return }
+            self.pinboardEditor.toggle(relativeTo: editBtn)
+        }
+        pinboardStack.addArrangedSubview(editBtn)
     }
 
     private func rebuildFilterChips() {
@@ -524,8 +551,9 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         }
 
         let allKind = CapsulePillButton(title: "All", fontSize: 10.5)
-        allKind.isSelected = (state.activeKindFilter == nil)
+        allKind.isSelected = (state.activeKindFilter == nil && !gifFilterActive)
         allKind.onClick = { [weak self] in
+            self?.gifFilterActive = false
             self?.state.activeKindFilter = nil
             self?.rebuildFilterChips()
             self?.reloadData()
@@ -535,13 +563,27 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         let filterKinds: [ClipKind] = [.code, .link, .image, .color, .file]
         for kind in filterKinds {
             let chip = CapsulePillButton(title: kind.displayName, accentHex: kind.accentHex, fontSize: 10.5)
-            chip.isSelected = (state.activeKindFilter == kind)
+            chip.isSelected = (state.activeKindFilter == kind && !gifFilterActive)
             chip.onClick = { [weak self] in
-                self?.state.activeKindFilter = (self?.state.activeKindFilter == kind) ? nil : kind
-                self?.rebuildFilterChips()
-                self?.reloadData()
+                guard let self else { return }
+                self.gifFilterActive = false
+                self.state.activeKindFilter = (self.state.activeKindFilter == kind) ? nil : kind
+                self.rebuildFilterChips()
+                self.reloadData()
             }
             filterStack.addArrangedSubview(chip)
+            if kind == .image {
+                let gif = CapsulePillButton(title: "GIF", accentHex: ClipKind.image.accentHex, fontSize: 10.5)
+                gif.isSelected = gifFilterActive
+                gif.onClick = { [weak self] in
+                    guard let self else { return }
+                    self.gifFilterActive.toggle()
+                    self.state.activeKindFilter = nil
+                    self.rebuildFilterChips()
+                    self.reloadData()
+                }
+                filterStack.addArrangedSubview(gif)
+            }
         }
     }
 
@@ -590,12 +632,15 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
                 }
                 self.reloadData()
             }
+            card.dragDelegate = self
             cardStack.addArrangedSubview(card)
             cardViews.append(card)
         }
     }
 
     private func selectCard(at index: Int) {
+        cardWantsPreviewOnSpace = true
+        panel.makeFirstResponder(panel)
         state.select(index: index)
         for (i, cv) in cardViews.enumerated() {
             cv.isSelected = (i == state.selectedIndex)
@@ -613,8 +658,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         pb.clearContents()
 
         let forcePlain = plainText || settingsProvider().pastePlainTextByDefault
-        if !forcePlain, item.kind == .image, let path = item.imagePath, let img = NSImage(contentsOfFile: path) {
-            pb.writeObjects([img])
+        if !forcePlain, item.kind == .image, item.imagePath != nil {
+            DragWriters.write(DragPayloadBuilder.payload(for: item), to: pb)
         } else if !forcePlain, item.kind == .file, !item.filePaths.isEmpty {
             let urls = item.filePaths.map { URL(fileURLWithPath: $0) as NSURL }
             pb.writeObjects(urls)
@@ -654,6 +699,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
 
     public func controlTextDidChange(_ obj: Notification) {
         state.searchQuery = searchField.stringValue
+        cardWantsPreviewOnSpace = false
         clearSearchBtn.isHidden = state.searchQuery.isEmpty
         reloadData()
     }
@@ -756,12 +802,27 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
 
     private func installMonitors() {
         removeMonitors()
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.isVisible else { return event }
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            guard event.keyCode == 49, mods.isEmpty else { return event }
+            let queryEmpty = self.state.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let editingSearch = self.panel.firstResponder == self.searchField.currentEditor()
+            // Empty search, or focus is not in the search field: Space toggles Quick Preview.
+            // A non-empty query that is being edited keeps Space as a literal space.
+            if queryEmpty || !editingSearch || self.cardWantsPreviewOnSpace || self.previewController.isVisible {
+                self.togglePreviewForSelected()
+                return nil
+            }
+            return event
+        }
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            guard let self, self.isVisible else { return }
+            guard let self, self.isVisible, !self.isDraggingCard else { return }
             let loc = NSEvent.mouseLocation
             if !self.panel.frame.contains(loc) &&
                 !self.previewController.contains(loc) &&
-                !self.transformController.contains(loc) {
+                !self.transformController.contains(loc) &&
+                !(self.pinboardEditor.isShown && self.pinboardEditor.windowFrame.contains(loc)) {
                 self.dismiss()
             }
         }
@@ -778,7 +839,94 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         }
     }
 
+
+    private func showPinboardMenu(for board: Pinboard, from view: NSView, event: NSEvent) {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let rename = NSMenuItem(title: "Rename", action: #selector(renamePinboardFromMenu(_:)), keyEquivalent: "")
+        rename.target = self
+        rename.representedObject = board.id
+        menu.addItem(rename)
+
+        let boards = (try? store.listPinboards()) ?? []
+        let index = boards.firstIndex(where: { $0.id == board.id }) ?? 0
+        let left = NSMenuItem(title: "Move Left", action: #selector(movePinboardLeft(_:)), keyEquivalent: "")
+        left.target = self
+        left.representedObject = board.id
+        left.isEnabled = index > 0
+        menu.addItem(left)
+        let right = NSMenuItem(title: "Move Right", action: #selector(movePinboardRight(_:)), keyEquivalent: "")
+        right.target = self
+        right.representedObject = board.id
+        right.isEnabled = index < boards.count - 1
+        menu.addItem(right)
+
+        let colorItem = NSMenuItem(title: "Change Color", action: nil, keyEquivalent: "")
+        let colors = NSMenu()
+        for hex in PinboardEditorController.palette {
+            let item = NSMenuItem(title: hex, action: #selector(changePinboardColor(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = [board.id, hex]
+            item.state = board.colorHex.caseInsensitiveCompare(hex) == .orderedSame ? .on : .off
+            colors.addItem(item)
+        }
+        colorItem.submenu = colors
+        menu.addItem(colorItem)
+        menu.addItem(.separator())
+        let delete = NSMenuItem(title: "Delete Pinboard", action: #selector(deletePinboardFromMenu(_:)), keyEquivalent: "")
+        delete.target = self
+        delete.representedObject = board.id
+        menu.addItem(delete)
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
+    }
+
+    @objc private func renamePinboardFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String,
+              let board = (try? store.listPinboards())?.first(where: { $0.id == id }) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Rename Pinboard"
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+        input.stringValue = board.name
+        alert.accessoryView = input
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            let name = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty {
+                try? store.renamePinboard(id: id, name: name)
+                reloadData()
+            }
+        }
+    }
+
+    @objc private func movePinboardLeft(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        try? store.movePinboard(id: id, by: -1)
+        reloadData()
+    }
+
+    @objc private func movePinboardRight(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        try? store.movePinboard(id: id, by: 1)
+        reloadData()
+    }
+
+    @objc private func changePinboardColor(_ sender: NSMenuItem) {
+        guard let pair = sender.representedObject as? [String], pair.count == 2 else { return }
+        try? store.setPinboardColor(id: pair[0], colorHex: pair[1])
+        reloadData()
+    }
+
+    @objc private func deletePinboardFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        try? store.deletePinboard(id: id)
+        if state.activePinboardID == id { state.activePinboardID = nil }
+        reloadData()
+    }
+
     private func promptNewPinboard() {
+
         let alert = NSAlert()
         alert.messageText = "New Pinboard"
         alert.informativeText = "Give your pinboard a short name (e.g. Snippets, Colors, Prompts)."
@@ -800,6 +948,110 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
                     reloadData()
                 }
             }
+        }
+    }
+}
+
+
+// MARK: - Card drag-out
+
+extension DrawerPanelController: ClipDragDelegate {
+    public func cardDragWillBegin(_ card: ClipCardView) {
+        isDraggingCard = true
+        dragLeftDrawer = false
+        previewController.dismiss()
+        transformController.dismiss()
+    }
+
+    public func cardDragMoved(_ card: ClipCardView, to screenPoint: NSPoint) {
+        let outside = !panel.frame.insetBy(dx: -4, dy: -4).contains(screenPoint)
+        guard outside != dragLeftDrawer else { return }
+        dragLeftDrawer = outside
+        setDrawerFadedForDrag(outside)
+    }
+
+    public func cardDragEnded(_ card: ClipCardView, at screenPoint: NSPoint, operation: NSDragOperation) {
+        isDraggingCard = false
+        let droppedOutside = !panel.frame.insetBy(dx: -4, dy: -4).contains(screenPoint)
+        dragLeftDrawer = false
+        if droppedOutside && !operation.isEmpty {
+            // External drop succeeded: get the drawer out of the way.
+            setDrawerFadedForDrag(false, animated: false)
+            dismiss()
+        } else {
+            // Cancelled, dropped back inside, or pinned onto a pinboard: settle back.
+            setDrawerFadedForDrag(false)
+        }
+    }
+
+    private func setDrawerFadedForDrag(_ faded: Bool, animated: Bool = true) {
+        guard let layer = glassView.layer else { return }
+        panel.ignoresMouseEvents = faded
+        let target: Float = faded ? 0.3 : 1.0
+        layer.removeAnimation(forKey: "dragFade")
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = layer.presentation()?.opacity ?? layer.opacity
+            fade.toValue = target
+            fade.duration = 0.18
+            layer.add(fade, forKey: "dragFade")
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.opacity = target
+        CATransaction.commit()
+    }
+}
+
+// MARK: - Drop-in (external content and pinboard assignment)
+
+extension DrawerPanelController: DrawerDropDelegate {
+    func drawerDropTargetPinboard(forPill pillPinboardID: String?) -> String? {
+        pillPinboardID ?? state.activePinboardID
+    }
+
+    func drawerPerformDrop(_ contents: DropContents, pinboardID: String?) -> Bool {
+        if let clipID = contents.clipID {
+            guard let pinboardID else { return false }
+            try? store.assign(clipID: clipID, toPinboard: pinboardID)
+            reloadData()
+            return true
+        }
+
+        let importer = ClipImporter(
+            store: store,
+            mediaDirectory: ClipdeckPaths.mediaDirectory,
+            thumbnail: { ClipboardMonitor.makeThumbnailPNG(fromData: $0, maxDimension: 480) }
+        )
+        var imported: [ClipItem] = []
+        do {
+            if !contents.fileURLs.isEmpty {
+                imported = try importer.importFiles(contents.fileURLs, pinboardID: pinboardID, sourceName: "Dropped")
+            } else if let data = contents.imageData {
+                if let clip = try importer.importImageData(data, pinboardID: pinboardID, sourceName: "Dropped") {
+                    imported = [clip]
+                }
+            } else if let text = contents.text {
+                if let clip = try importer.importText(text, pinboardID: pinboardID, sourceName: "Dropped") {
+                    imported = [clip]
+                }
+            }
+            try store.pruneToLimit(settingsProvider().historyLimit)
+        } catch {
+            NSLog("Clipdeck drop import error: %@", error.localizedDescription)
+        }
+        reloadData()
+        return !imported.isEmpty
+    }
+
+    func drawerDropHighlightChanged(_ highlighted: Bool) {
+        guard let layer = glassView.layer else { return }
+        if highlighted {
+            layer.borderWidth = 2
+            layer.borderColor = NordTheme.frostCyan.withAlphaComponent(0.75).cgColor
+        } else {
+            layer.borderWidth = 1
+            layer.borderColor = NordTheme.outerBorder.cgColor
         }
     }
 }

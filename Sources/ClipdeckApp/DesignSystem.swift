@@ -187,6 +187,14 @@ public final class HorizontalWheelScrollView: NSScrollView {
 }
 
 public final class CapsulePillButton: FirstClickView {
+    /// Pinboard represented by this pill (nil for ALL / filter chips / +).
+    public var dropPinboardID: String?
+    public var acceptsClipDrops = false {
+        didSet { if acceptsClipDrops { registerForDraggedTypes(DropReader.acceptedTypes) } }
+    }
+    weak var dropDelegate: DrawerDropDelegate?
+    private var isDropTargeted = false
+
     private let label = NSTextField(labelWithString: "")
     private var dotView: NSView?
     private var isHovered = false
@@ -196,6 +204,7 @@ public final class CapsulePillButton: FirstClickView {
         didSet { updateStyle() }
     }
     public var onClick: (() -> Void)?
+    public var onRightClick: ((NSEvent) -> Void)?
 
     public init(title: String, accentHex: String? = nil, mono: Bool = false, fontSize: CGFloat = 11.0) {
         super.init(frame: .zero)
@@ -266,6 +275,14 @@ public final class CapsulePillButton: FirstClickView {
         layer?.setAffineTransform(CGAffineTransform(scaleX: 0.96, y: 0.96))
     }
 
+    public override func rightMouseDown(with event: NSEvent) {
+        if let onRightClick {
+            onRightClick(event)
+        } else {
+            super.rightMouseDown(with: event)
+        }
+    }
+
     public override func mouseUp(with event: NSEvent) {
         layer?.setAffineTransform(.identity)
         let loc = convert(event.locationInWindow, from: nil)
@@ -274,8 +291,33 @@ public final class CapsulePillButton: FirstClickView {
         }
     }
 
+    public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard acceptsClipDrops, !DropReader.read(sender.draggingPasteboard).isEmpty else { return [] }
+        isDropTargeted = true
+        updateStyle()
+        return .copy
+    }
+
+    public override func draggingExited(_ sender: NSDraggingInfo?) {
+        isDropTargeted = false
+        updateStyle()
+    }
+
+    public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        isDropTargeted = false
+        updateStyle()
+        guard acceptsClipDrops, let dropPinboardID else { return false }
+        let c = DropReader.read(sender.draggingPasteboard)
+        guard !c.isEmpty else { return false }
+        return dropDelegate?.drawerPerformDrop(c, pinboardID: dropPinboardID) ?? false
+    }
+
     private func updateStyle() {
-        if isSelected {
+        if isDropTargeted {
+            layer?.backgroundColor = NordTheme.frostCyan.withAlphaComponent(0.28).cgColor
+            layer?.borderColor = NordTheme.frostCyan.withAlphaComponent(0.9).cgColor
+            label.textColor = NordTheme.primaryText
+        } else if isSelected {
             layer?.backgroundColor = NordTheme.pillActiveFill.cgColor
             layer?.borderColor = NordTheme.pillActiveBorder.cgColor
             label.textColor = NordTheme.primaryText

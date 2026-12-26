@@ -189,17 +189,20 @@ public struct ClipQuery: Equatable, Sendable {
     public var searchText: String
     public var kind: ClipKind?
     public var pinboardID: String?
+    public var gifOnly: Bool
     public var limit: Int
 
     public init(
         searchText: String = "",
         kind: ClipKind? = nil,
         pinboardID: String? = nil,
+        gifOnly: Bool = false,
         limit: Int = 80
     ) {
         self.searchText = searchText
         self.kind = kind
         self.pinboardID = pinboardID
+        self.gifOnly = gifOnly
         self.limit = limit
     }
 }
