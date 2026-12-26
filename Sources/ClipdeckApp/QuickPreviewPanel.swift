@@ -1,6 +1,10 @@
 import AppKit
 import ClipdeckCore
 
+private final class DraggablePreviewImageView: NSImageView {
+    override var mouseDownCanMoveWindow: Bool { true }
+}
+
 public final class QuickPreviewPanelController {
     private var panel: NSPanel?
     public var isVisible: Bool { panel?.isVisible == true }
@@ -15,11 +19,23 @@ public final class QuickPreviewPanelController {
 
     public func show(for item: ClipItem, above drawerFrame: NSRect, onPaste: @escaping () -> Void) {
         dismiss()
-        let width: CGFloat = 580
-        let height: CGFloat = 360
-        let x = drawerFrame.midX - width / 2
-        let y = drawerFrame.maxY + 12
-        let rect = NSRect(x: x, y: y, width: width, height: height)
+        let image: NSImage?
+        if item.kind == .image, let path = item.imagePath ?? item.thumbnailPath {
+            image = NSImage(contentsOfFile: path)
+        } else {
+            image = nil
+        }
+        let imageSize = image.map { img in
+            if let bitmap = img.representations.compactMap({ $0 as? NSBitmapImageRep }).first,
+               bitmap.pixelsWide > 0, bitmap.pixelsHigh > 0 {
+                return CGSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh)
+            }
+            return img.size
+        }
+        let hasOCR = image != nil && !(item.ocrText?.isEmpty ?? true)
+        let screen = NSScreen.screens.first { $0.frame.intersects(drawerFrame) } ?? NSScreen.main
+        let visibleFrame = screen?.visibleFrame ?? NSRect(x: drawerFrame.minX, y: drawerFrame.minY, width: max(drawerFrame.width, 640), height: drawerFrame.height + 524)
+        let rect = QuickPreviewLayout.frame(imageSize: imageSize, extraContentHeight: hasOCR ? 64 : 0, drawerFrame: drawerFrame, visibleFrame: visibleFrame)
 
         let p = NSPanel(
             contentRect: rect,
@@ -31,6 +47,10 @@ public final class QuickPreviewPanelController {
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
+        p.isMovable = true
+        p.isMovableByWindowBackground = true
+        p.contentMinSize = rect.size
+        p.contentMaxSize = rect.size
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
 
         let glass = GlassSurfaceView(cornerRadius: 18)
@@ -64,19 +84,27 @@ public final class QuickPreviewPanelController {
         content.addSubview(divider)
 
         let bodyView: NSView
-        if item.kind == .image, let imgPath = item.imagePath ?? item.thumbnailPath, let img = NSImage(contentsOfFile: imgPath) {
+        if let img = image {
             let stack = NSStackView()
             stack.orientation = .vertical
+            stack.alignment = .width
             stack.spacing = 10
-            let iv = NSImageView(image: img)
-            iv.imageScaling = .scaleProportionallyDown
+            let iv = DraggablePreviewImageView(image: img)
+            iv.imageScaling = .scaleProportionallyUpOrDown
             iv.animates = item.isGIF
+            for orientation in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
+                iv.setContentHuggingPriority(.defaultLow, for: orientation)
+                iv.setContentCompressionResistancePriority(.defaultLow, for: orientation)
+            }
             stack.addArrangedSubview(iv)
             if let ocr = item.ocrText, !ocr.isEmpty {
                 let ocrLbl = NSTextField(wrappingLabelWithString: "OCR: \(ocr)")
                 ocrLbl.font = NordTheme.monoFont(size: 11)
                 ocrLbl.textColor = NordTheme.secondaryText
                 ocrLbl.maximumNumberOfLines = 4
+                ocrLbl.setContentHuggingPriority(.defaultHigh, for: .vertical)
+                ocrLbl.setContentCompressionResistancePriority(.defaultHigh, for: .vertical)
+                ocrLbl.heightAnchor.constraint(lessThanOrEqualToConstant: 54).isActive = true
                 stack.addArrangedSubview(ocrLbl)
             }
             bodyView = stack
@@ -84,7 +112,7 @@ public final class QuickPreviewPanelController {
             let scroll = NSScrollView()
             scroll.drawsBackground = false
             scroll.hasVerticalScroller = true
-        scroll.scrollerStyle = .overlay
+            scroll.scrollerStyle = .overlay
             let tv = NSTextView()
             tv.isEditable = false
             tv.isSelectable = true
@@ -126,6 +154,9 @@ public final class QuickPreviewPanelController {
         ])
 
         p.orderFront(nil)
+        if p.frame != rect {
+            p.setFrame(rect, display: true)
+        }
         panel = p
     }
 
