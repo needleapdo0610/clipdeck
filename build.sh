@@ -134,6 +134,8 @@ cat << 'PLIST_EOF' > "$APP_BUNDLE/Contents/Info.plist"
 </plist>
 PLIST_EOF
 
-echo "==> Ad-hoc signing $APP_BUNDLE..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+# Ad-hoc by default; set CODESIGN_IDENTITY to a local certificate name for a stable signature.
+CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+echo "==> Signing $APP_BUNDLE with identity: $CODESIGN_IDENTITY..."
+codesign --force --deep --sign "$CODESIGN_IDENTITY" --timestamp=none "$APP_BUNDLE"
 echo "==> Done: $APP_BUNDLE"
