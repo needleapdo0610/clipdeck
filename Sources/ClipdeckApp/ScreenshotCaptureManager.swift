@@ -3,29 +3,6 @@ import ApplicationServices
 import ClipdeckCore
 import ImageIO
 
-private final class SelectionView: NSView {
-    var start: NSPoint?
-    var end: NSPoint?
-    var completion: ((NSRect?) -> Void)?
-    override var acceptsFirstResponder: Bool { true }
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.black.withAlphaComponent(0.35).setFill(); bounds.fill()
-        guard let start, let end else { return }
-        let rect = NSRect(x: min(start.x,end.x), y: min(start.y,end.y), width: abs(start.x-end.x), height: abs(start.y-end.y))
-        NSColor.clear.setFill(); rect.fill(using: .copy); NSColor.systemTeal.setStroke(); NSBezierPath(rect: rect).stroke()
-        let label = "\(Int(rect.width)) × \(Int(rect.height))" as NSString
-        label.draw(at: NSPoint(x: rect.minX+4, y: rect.minY+4), withAttributes: [.foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 13, weight: .semibold)])
-    }
-    override func mouseDown(with event: NSEvent) { start = convert(event.locationInWindow, from: nil); end = start; needsDisplay = true }
-    override func mouseDragged(with event: NSEvent) { end = convert(event.locationInWindow, from: nil); needsDisplay = true }
-    override func mouseUp(with event: NSEvent) {
-        guard let start, let end, let window else { return }
-        let rect = NSRect(x: min(start.x,end.x), y: min(start.y,end.y), width: abs(start.x-end.x), height: abs(start.y-end.y))
-        completion?(rect.width > 10 && rect.height > 10 ? window.convertToScreen(rect) : nil)
-    }
-    override func keyDown(with event: NSEvent) { if event.keyCode == 53 { completion?(nil) } else { super.keyDown(with: event) } }
-}
-private final class SelectionPanel: NSPanel { override var canBecomeKey: Bool { true } }
 private final class CaptureHUD: NSPanel {
     var stop: (() -> Void)?
     override var canBecomeKey: Bool { true }
@@ -35,7 +12,7 @@ public final class ScreenshotCaptureManager: NSObject {
     private let saveClip: (Data, String) -> Void
     private let copyText: (String) -> Void
     private let settings: () -> ScreenshotSettings
-    private var overlay: NSPanel?
+    private var overlay: RegionSelectorOverlay?
     private var hud: CaptureHUD?
     private var frames: [CGImage] = []
     private var selection: NSRect = .zero
@@ -44,9 +21,9 @@ public final class ScreenshotCaptureManager: NSObject {
     private var autoScroll = false
     private let counter = NSTextField(labelWithString: "Frames: 0")
     public init(settings: @escaping () -> ScreenshotSettings, saveClip: @escaping (Data, String) -> Void, copyText: @escaping (String) -> Void) { self.settings = settings; self.saveClip = saveClip; self.copyText = copyText }
-    public func captureRegion() { capture(arguments: ["-i", "-r"], ocr: false) }
+    public func captureRegion() { selectRegion(ocr: false, scrolling: false) }
     public func captureWindow() { capture(arguments: ["-i", "-W", "-r"], ocr: false) }
-    public func captureOCR() { capture(arguments: ["-i", "-r"], ocr: true) }
+    public func captureOCR() { selectRegion(ocr: true, scrolling: false) }
     private func capture(arguments: [String], ocr: Bool) {
         DispatchQueue.global(qos: .userInitiated).async {
             guard let data = Self.runCapture(arguments), let source = CGImageSourceCreateWithData(data as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return }
@@ -61,13 +38,32 @@ public final class ScreenshotCaptureManager: NSObject {
         do { try task.run(); task.waitUntilExit(); guard task.terminationStatus == 0, let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }; return data } catch { NSLog("Clipdeck capture failed: %@", error.localizedDescription); return nil }
     }
     public func openEditor(image: CGImage, title: String?) { AnnotationEditorWindowController.show(image: image, title: title, settings: settings, onCommitClip: saveClip, onOCRText: copyText) }
-    public func captureScrolling() {
-        guard overlay == nil, hud == nil, let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
-        let panel = SelectionPanel(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        panel.level = .screenSaver; panel.isOpaque = false; panel.backgroundColor = .clear; panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        let view = SelectionView(frame: NSRect(origin: .zero, size: screen.frame.size)); panel.contentView = view; overlay = panel
-        view.completion = { [weak self] rect in self?.overlay?.orderOut(nil); self?.overlay = nil; if let rect { self?.beginScrolling(rect) } }
-        NSApp.activate(ignoringOtherApps: true); panel.makeKeyAndOrderFront(nil); panel.makeFirstResponder(view)
+    public func captureScrolling() { selectRegion(ocr: false, scrolling: true) }
+    private func selectRegion(ocr: Bool, scrolling: Bool) {
+        guard overlay == nil, hud == nil else { return }
+        let selector = RegionSelectorOverlay { [weak self] result in
+            guard let self else { return }; self.overlay = nil
+            guard let result else { return }
+            if scrolling {
+                self.beginScrolling(result.rect.offsetBy(dx: result.screen.frame.minX, dy: result.screen.frame.minY)); return
+            }
+            guard let image = result.image else { return }
+            let crop = RegionSelectionMath.cropPixelRect(selectionInPoints: result.rect, screenSizeInPoints: result.screen.frame.size, imagePixelSize: CGSize(width: image.width, height: image.height))
+            guard !crop.isEmpty, let cropped = image.cropping(to: crop) else { return }
+            if ocr {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let text = OCRService().recognizeTextOrQR(in: cropped)
+                    DispatchQueue.main.async { if let text, !text.isEmpty { self.copyText(text) } else { FloatingToast.show("No text detected") } }
+                }
+            } else if let data = AnnotationRenderer.encodePNG(cropped) {
+                self.saveClip(data, "Screenshot"); self.openEditor(image: cropped, title: "Screenshot")
+            }
+        }
+        overlay = selector
+        selector.start(allowTransparent: scrolling) { [weak self] in
+            guard let self else { return }; self.overlay = nil
+            if !scrolling { self.capture(arguments: ["-i", "-r"], ocr: ocr) }
+        }
     }
     private func beginScrolling(_ rect: NSRect) {
         selection = rect; frames = []; capturing = false; autoScroll = false; counter.stringValue = "Frames: 0"

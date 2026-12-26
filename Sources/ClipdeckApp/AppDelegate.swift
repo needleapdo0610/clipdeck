@@ -73,6 +73,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         HotkeyManager.shared.unregister()
     }
 
+    private func menuTitle(_ title: String, shortcut: CaptureShortcut) -> String { shortcut.enabled && !shortcut.displayString.isEmpty ? "\(title) (\(shortcut.displayString))" : title }
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let btn = statusItem.button {
@@ -94,10 +95,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             let pauseTitle = monitor.isPaused ? "Resume Capture" : "Pause Capture"
             menu.addItem(withTitle: pauseTitle, action: #selector(togglePause), keyEquivalent: "")
             menu.addItem(.separator())
-            menu.addItem(withTitle: "Capture Region (⇧⌘2)", action: #selector(captureRegion), keyEquivalent: "")
-            menu.addItem(withTitle: "Capture Window (⇧⌘3)", action: #selector(captureWindow), keyEquivalent: "")
-            menu.addItem(withTitle: "Scrolling Capture (⌥⇧⌘S)", action: #selector(captureScrolling), keyEquivalent: "")
-            menu.addItem(withTitle: "Capture OCR Text (⌥⇧⌘O)", action: #selector(captureOCR), keyEquivalent: "")
+            menu.addItem(withTitle: menuTitle("Capture Region", shortcut: settings.screenshot.regionCapture), action: #selector(captureRegion), keyEquivalent: "")
+            menu.addItem(withTitle: menuTitle("Capture Window", shortcut: settings.screenshot.windowCapture), action: #selector(captureWindow), keyEquivalent: "")
+            menu.addItem(withTitle: menuTitle("Scrolling Capture", shortcut: settings.screenshot.scrollingCapture), action: #selector(captureScrolling), keyEquivalent: "")
+            menu.addItem(withTitle: menuTitle("Capture OCR Text", shortcut: settings.screenshot.ocrCapture), action: #selector(captureOCR), keyEquivalent: "")
             menu.addItem(.separator())
             menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
             menu.addItem(withTitle: "Clear Unpinned History", action: #selector(clearUnpinned), keyEquivalent: "")

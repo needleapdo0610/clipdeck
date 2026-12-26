@@ -12,6 +12,8 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     private let loginToggle = NSButton(checkboxWithTitle: "Launch Clipdeck at login", target: nil, action: nil)
     private let ignoredAppsField = NSTextView()
     private var captureToggles: [NSButton] = []
+    private var recorders: [ShortcutRecorderControl] = []
+    private let shortcutWarning = NSTextField(labelWithString: "")
     private let folderLabel = NSTextField(labelWithString: "")
     private let templateField = NSTextField()
     private let templatePreview = NSTextField(labelWithString: "")
@@ -94,9 +96,27 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         loginToggle.state = settings.launchAtLogin ? .on : .off
 
         stack.addArrangedSubview(sectionHeader("SCREENSHOTS & OCR"))
-        for (name, shortcut) in [("Region Capture", settings.screenshot.regionCapture), ("Window Capture", settings.screenshot.windowCapture), ("Scrolling Capture", settings.screenshot.scrollingCapture), ("Quick OCR Capture", settings.screenshot.ocrCapture)] {
-            let toggle = NSButton(checkboxWithTitle: "\(name)  \(shortcut.displayString)", target: self, action: #selector(saveChanges)); toggle.state = shortcut.enabled ? .on : .off; captureToggles.append(toggle); stack.addArrangedSubview(toggle)
+        for action in CaptureShortcutAction.allCases {
+            let row = NSStackView(); row.orientation = .horizontal; row.spacing = 8
+            let toggle = NSButton(checkboxWithTitle: action.title, target: self, action: #selector(saveChanges))
+            toggle.state = settings.screenshot[action].enabled ? .on : .off; captureToggles.append(toggle)
+            let recorder = ShortcutRecorderControl(shortcut: settings.screenshot[action]); recorders.append(recorder)
+            let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            row.addArrangedSubview(toggle); row.addArrangedSubview(spacer); row.addArrangedSubview(recorder)
+            stack.addArrangedSubview(row); row.widthAnchor.constraint(equalToConstant: 492).isActive = true
+            recorder.onRecordingStateChanged = { [weak self, weak recorder] recording in
+                guard let self else { return }
+                if recording { self.recorders.filter { $0 !== recorder }.forEach { $0.stopRecording() } }
+                HotkeyManager.shared.setSuspended(self.recorders.contains(where: \.isRecording))
+            }
+            recorder.onKeyRecorded = { [weak self] key, modifiers in self?.record(key: key, modifiers: modifiers, action: action) }
+            recorder.onClear = { [weak self] in guard let self else { return }; self.settings.screenshot[action].enabled = false; self.refreshShortcuts(); self.persistShortcuts() }
         }
+        let statusRow = NSStackView(); statusRow.orientation = .horizontal; statusRow.spacing = 8
+        shortcutWarning.textColor = NordTheme.amber; shortcutWarning.font = NSFont.systemFont(ofSize: 11)
+        shortcutWarning.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statusRow.addArrangedSubview(shortcutWarning); statusRow.addArrangedSubview(NSButton(title: "Reset Defaults", target: self, action: #selector(resetShortcuts)))
+        stack.addArrangedSubview(statusRow); statusRow.widthAnchor.constraint(equalToConstant: 492).isActive = true
         let folderRow = NSStackView(); folderRow.orientation = .horizontal; folderRow.spacing = 8
         folderLabel.stringValue = settings.screenshot.saveFolderPath.isEmpty ? "Ask where to save" : settings.screenshot.saveFolderPath
         folderLabel.lineBreakMode = .byTruncatingMiddle; folderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -194,6 +214,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
             settings.screenshot.scrollingCapture.enabled = captureToggles[2].state == .on
             settings.screenshot.ocrCapture.enabled = captureToggles[3].state == .on
         }
+        for (index, action) in CaptureShortcutAction.allCases.enumerated() { recorders[index].shortcut = settings.screenshot[action] }
         settings.screenshot.filenameTemplate = templateField.stringValue
         settings.ignoredBundleIDs = ignoredAppsField.string
             .split(separator: "\n")
@@ -225,6 +246,21 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
             : "Accessibility (Auto-Paste): Not granted"
         axStatusLabel.textColor = trusted ? NordTheme.sage : NordTheme.amber
     }
+
+    private func refreshShortcuts() {
+        for (index, action) in CaptureShortcutAction.allCases.enumerated() { let shortcut = settings.screenshot[action]; captureToggles[index].state = shortcut.enabled ? .on : .off; recorders[index].shortcut = shortcut }
+    }
+    private func persistShortcuts() { settings.save(); onSettingsChanged(settings) }
+    private func record(key: UInt32, modifiers: UInt32, action: CaptureShortcutAction) {
+        switch CaptureShortcutValidator.validate(keyCode: key, modifiers: modifiers, for: action, in: settings.screenshot) {
+        case .valid(let shortcut): settings.screenshot[action] = shortcut; shortcutWarning.stringValue = ""; refreshShortcuts(); persistShortcuts()
+        case .invalid(let reason): shortcutWarning.stringValue = reason
+        case .conflict(let name): shortcutWarning.stringValue = "Conflicts with \(name)"
+        }
+    }
+    @objc private func resetShortcuts() { settings.screenshot.resetShortcutsToDefaults(); shortcutWarning.stringValue = ""; refreshShortcuts(); persistShortcuts() }
+    public func windowWillClose(_ notification: Notification) { recorders.forEach { $0.stopRecording() } }
+    public func windowDidResignKey(_ notification: Notification) { recorders.forEach { $0.stopRecording() } }
 
     public func windowDidBecomeKey(_ notification: Notification) {
         refreshAccessibilityStatus()

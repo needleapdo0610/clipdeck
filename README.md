@@ -20,11 +20,13 @@ A fast, local-first macOS horizontal clipboard drawer built with pure AppKit, Co
 
 Use the camera button in the drawer or the menu bar menu to capture a region, a window, a scrolling area, or text. Region and window captures enter history and open the annotation editor. Scrolling Capture lets you select an area, scroll manually or use Auto Scroll, capture additional frames, and stitch them into a long image. Auto Scroll requires Accessibility access. macOS also requires Screen Recording permission for screenshots.
 
+During region, OCR, and scrolling selection, press Z to cycle fullscreen zoom between 1×, 2×, and 4×. Use WASD or the arrow keys to nudge by one pixel (hold Shift for ten pixels), before or after anchoring a selection. Press Return or Space to anchor or confirm, and Escape to cancel.
+
 Quick OCR captures an area and copies recognized text and QR payloads. Image cards and Quick Preview offer **Copy Text (OCR)**; the annotation editor also has an OCR action. Recognized text is copied and indexed in history.
 
 The floating annotation editor includes arrows, lines, shapes, pen, highlighter, spotlight, pixelation, blur, erase, text, numbered steps, crop, a pixel ruler, and a color eyedropper. Choose a palette color and stroke width, rotate the output, or add a backdrop. Copy adds the rendered image to history as a separate clip; Save uses the filename template and selected folder, or asks where to save. Pin opens a floating image window; use the scroll wheel to change its opacity, Command-C to copy, or Escape or double-click to close it.
 
-In Settings, enable or disable the four screenshot shortcuts, choose a default save folder, and edit the filename template. Templates support date and time tokens including `%Y`, `%m`, `%d`, `%H`, `%M`, and `%S`.
+In Settings, enable or disable the four screenshot shortcuts and click a shortcut to record a new one. Press Delete while recording to clear it; conflicts are reported inline. Reset Defaults restores the original shortcuts. You can also choose a default save folder and edit the filename template. Templates support date and time tokens including `%Y`, `%m`, `%d`, `%H`, `%M`, and `%S`.
 
 ## Keyboard Shortcuts
 

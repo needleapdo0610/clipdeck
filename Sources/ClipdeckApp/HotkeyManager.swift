@@ -7,6 +7,8 @@ public final class HotkeyManager {
     private var refs: [UInt32: EventHotKeyRef] = [:]
     private var handler: EventHandlerRef?
     public var onCapture: ((UInt32) -> Void)?
+    private var suspended = false
+    private var lastSettings = ScreenshotSettings()
     private var onToggle: (() -> Void)?
     private init() {}
     public func registerDefaultHotkey(onToggle: @escaping () -> Void) {
@@ -22,7 +24,7 @@ public final class HotkeyManager {
                 return noErr
             }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
         }
-        register(id: 1, key: UInt32(kVK_ANSI_V), modifiers: UInt32(cmdKey | shiftKey))
+        if !suspended { register(id: 1, key: drawerShortcutKeyCode, modifiers: drawerShortcutModifiers) }
     }
     private func register(id: UInt32, key: UInt32, modifiers: UInt32) {
         if let old = refs.removeValue(forKey: id) { UnregisterEventHotKey(old) }
@@ -30,7 +32,14 @@ public final class HotkeyManager {
         let status = RegisterEventHotKey(key, modifiers, EventHotKeyID(signature: OSType(0x434C5044), id: id), GetApplicationEventTarget(), 0, &ref)
         if status == noErr, let ref { refs[id] = ref } else { NSLog("Clipdeck could not register hotkey %u (%d)", id, status) }
     }
+    public func setSuspended(_ suspended: Bool) {
+        guard self.suspended != suspended else { return }; self.suspended = suspended
+        if suspended { refs.values.forEach { UnregisterEventHotKey($0) }; refs.removeAll() }
+        else { if onToggle != nil { register(id: 1, key: drawerShortcutKeyCode, modifiers: drawerShortcutModifiers) }; updateScreenshotHotkeys(lastSettings) }
+    }
     public func updateScreenshotHotkeys(_ config: ScreenshotSettings) {
+        lastSettings = config
+        guard !suspended else { return }
         for (id, shortcut) in [(UInt32(2), config.regionCapture), (3, config.windowCapture), (4, config.scrollingCapture), (5, config.ocrCapture)] {
             if let old = refs.removeValue(forKey: id) { UnregisterEventHotKey(old) }
             if shortcut.enabled { register(id: id, key: shortcut.keyCode, modifiers: shortcut.modifiers) }
