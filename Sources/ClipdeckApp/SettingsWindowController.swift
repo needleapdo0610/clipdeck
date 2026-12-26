@@ -2,7 +2,7 @@ import AppKit
 import ClipdeckCore
 import ServiceManagement
 
-public final class SettingsWindowController: NSWindowController {
+public final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var settings: ClipdeckSettings
     private let onSettingsChanged: (ClipdeckSettings) -> Void
 
@@ -18,7 +18,7 @@ public final class SettingsWindowController: NSWindowController {
         self.onSettingsChanged = onSettingsChanged
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 470),
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 530),
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -88,19 +88,32 @@ public final class SettingsWindowController: NSWindowController {
         loginToggle.state = settings.launchAtLogin ? .on : .off
 
         // Accessibility
-        let axRow = NSStackView()
-        axRow.orientation = .horizontal
-        axRow.spacing = 10
-        let trusted = AXIsProcessTrusted()
-        axStatusLabel.stringValue = trusted
-            ? "Accessibility: Granted (direct ⌘V paste active)"
-            : "Accessibility: Not granted (copies to clipboard; grant for auto-paste)"
-        axStatusLabel.font = NordTheme.sansFont(size: 11.5)
-        axStatusLabel.textColor = trusted ? NordTheme.sage : NordTheme.amber
-        let axBtn = NSButton(title: "Open Privacy Settings", target: self, action: #selector(openAccessibility))
-        axRow.addArrangedSubview(axStatusLabel)
-        axRow.addArrangedSubview(axBtn)
-        stack.addArrangedSubview(axRow)
+        let axBlock = NSStackView()
+        axBlock.orientation = .vertical
+        axBlock.alignment = .leading
+        axBlock.spacing = 6
+        axStatusLabel.font = NordTheme.sansFont(size: 11.5, weight: .semibold)
+        axStatusLabel.maximumNumberOfLines = 2
+        axStatusLabel.lineBreakMode = .byWordWrapping
+        axStatusLabel.cell?.wraps = true
+        axStatusLabel.preferredMaxLayoutWidth = 492
+        let axHelp = NSTextField(wrappingLabelWithString: "Needed to send ⌘V automatically when you pick a clip. Open System Settings → Privacy & Security → Accessibility (or \"Override System and App Protection\" on newer macOS) and enable Clipdeck.")
+        axHelp.font = NordTheme.sansFont(size: 11)
+        axHelp.textColor = NordTheme.secondaryText
+        axHelp.maximumNumberOfLines = 0
+        axHelp.preferredMaxLayoutWidth = 492
+        let axBtn = NSButton(title: "Open Accessibility Settings", target: self, action: #selector(openAccessibility))
+        axBlock.addArrangedSubview(axStatusLabel)
+        axBlock.addArrangedSubview(axHelp)
+        axBlock.addArrangedSubview(axBtn)
+        stack.addArrangedSubview(axBlock)
+        NSLayoutConstraint.activate([
+            axBlock.widthAnchor.constraint(equalToConstant: 492),
+            axStatusLabel.widthAnchor.constraint(equalToConstant: 492),
+            axHelp.widthAnchor.constraint(equalToConstant: 492)
+        ])
+        refreshAccessibilityStatus()
+        window?.delegate = self
 
         // Ignored Apps
         stack.addArrangedSubview(sectionHeader("PRIVACY · IGNORED BUNDLE IDS (ONE PER LINE)"))
@@ -167,10 +180,25 @@ public final class SettingsWindowController: NSWindowController {
         onSettingsChanged(settings)
     }
 
+    private func refreshAccessibilityStatus() {
+        let trusted = AXIsProcessTrusted()
+        axStatusLabel.stringValue = trusted
+            ? "Accessibility (Auto-Paste): Granted"
+            : "Accessibility (Auto-Paste): Not granted"
+        axStatusLabel.textColor = trusted ? NordTheme.sage : NordTheme.amber
+    }
+
+    public func windowDidBecomeKey(_ notification: Notification) {
+        refreshAccessibilityStatus()
+    }
+
     @objc private func openAccessibility() {
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
+        refreshAccessibilityStatus()
     }
 
     @objc private func copyMCPConfig() {
