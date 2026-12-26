@@ -29,6 +29,37 @@ public enum AnnotationRenderer {
                 let area = rect.standardized.intersection(CGRect(x: 0, y: 0, width: w, height: h)).integral
                 if !area.isNull, !area.isEmpty, let output = filter?.outputImage, let image = ciContext.createCGImage(output, from: area) { ctx.draw(image, in: area) }
             case let .erase(rect, color): ctx.setFillColor(color.cgColor); ctx.fill(rect.standardized)
+            case let .eraserStroke(points, color):
+                guard let first = points.first else { continue }
+                ctx.saveGState(); ctx.setStrokeColor(color.cgColor); ctx.setFillColor(color.cgColor)
+                ctx.setLineWidth(max(1, item.strokeWidth)); ctx.setLineCap(.round); ctx.setLineJoin(.round)
+                if points.count == 1 {
+                    let r = max(1, item.strokeWidth) / 2
+                    ctx.fillEllipse(in: CGRect(x: first.x-r, y: first.y-r, width: r*2, height: r*2))
+                } else {
+                    strokeFreehand(points, in: ctx)
+                }
+                ctx.restoreGState()
+            case let .mosaicBrush(points, scale):
+                guard let first = points.first, let current = ctx.makeImage() else { continue }
+                let input = CIImage(cgImage: current)
+                let filter = CIFilter(name: "CIPixellate", parameters: [kCIInputImageKey: input, kCIInputScaleKey: max(1, scale)])
+                let full = CGRect(x: 0, y: 0, width: w, height: h)
+                guard let output = filter?.outputImage, let pixelated = ciContext.createCGImage(output, from: full) else { continue }
+                ctx.saveGState()
+                if points.count == 1 {
+                    let r = max(1, item.strokeWidth) / 2
+                    ctx.fillEllipse(in: CGRect(x: first.x-r, y: first.y-r, width: r*2, height: r*2))
+                    ctx.addEllipse(in: CGRect(x: first.x-r, y: first.y-r, width: r*2, height: r*2))
+                    ctx.clip()
+                } else {
+                    let path = freehandPath(points)
+                    ctx.addPath(path.copy(strokingWithWidth: max(1, item.strokeWidth), lineCap: .round, lineJoin: .round, miterLimit: 2))
+                    ctx.clip()
+                }
+                ctx.interpolationQuality = .none
+                ctx.draw(pixelated, in: full)
+                ctx.restoreGState()
             case .spotlight:
                 guard !spotlightRendered else { continue }
                 spotlightRendered = true
@@ -61,7 +92,7 @@ public enum AnnotationRenderer {
                 else if points.count == 2 { ctx.addLine(to: points[1]) }
                 else { for i in 1..<points.count { let p = points[i], previous = points[i-1]; ctx.addQuadCurve(to: CGPoint(x: (p.x+previous.x)/2, y: (p.y+previous.y)/2), control: previous) }; ctx.addLine(to: points.last!) }
                 ctx.strokePath(); ctx.restoreGState()
-            case let .text(origin, text, size, background): drawText(text, at: origin, size: size, color: item.color.cgColor, background: background, in: ctx)
+            case let .text(origin, text, size, background): drawText(text, at: origin, size: size, color: item.color.cgColor, background: background, outline: true, in: ctx)
             case let .counter(center, number):
                 let radius = max(12, item.strokeWidth * 4); ctx.fillEllipse(in: CGRect(x: center.x-radius, y: center.y-radius, width: radius*2, height: radius*2))
                 drawText("\(number)", at: CGPoint(x: center.x-radius*0.4, y: center.y-radius*0.4), size: radius, color: AnnotationColor.white.cgColor, background: false, in: ctx)
@@ -84,11 +115,39 @@ public enum AnnotationRenderer {
         if document.backdrop.enabled { return backdrop(image, config: document.backdrop) }
         return image
     }
-    private static func drawText(_ text: String, at point: CGPoint, size: CGFloat, color: CGColor, background: Bool, in ctx: CGContext) {
+
+    private static func freehandPath(_ points: [CGPoint]) -> CGPath {
+        let path = CGMutablePath()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        if points.count == 2 { path.addLine(to: points[1]) }
+        else {
+            for i in 1..<points.count {
+                let p = points[i], previous = points[i-1]
+                path.addQuadCurve(to: CGPoint(x: (p.x+previous.x)/2, y: (p.y+previous.y)/2), control: previous)
+            }
+            path.addLine(to: points.last!)
+        }
+        return path
+    }
+    private static func strokeFreehand(_ points: [CGPoint], in ctx: CGContext) {
+        ctx.addPath(freehandPath(points)); ctx.strokePath()
+    }
+    private static func drawText(_ text: String, at point: CGPoint, size: CGFloat, color: CGColor, background: Bool, outline: Bool = false, in ctx: CGContext) {
         let font = CTFontCreateWithName("Helvetica" as CFString, max(1, size), nil)
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font, NSAttributedString.Key(kCTForegroundColorAttributeName as String): color]))
         let bounds = CTLineGetBoundsWithOptions(line, [])
         if background { ctx.saveGState(); ctx.setFillColor(CGColor(gray: 0, alpha: 0.8)); ctx.addPath(CGPath(roundedRect: CGRect(x: point.x-5, y: point.y-4, width: max(bounds.width, 1)+10, height: max(bounds.height, size)+8), cornerWidth: 6, cornerHeight: 6, transform: nil)); ctx.fillPath(); ctx.restoreGState() }
+        if outline && !background {
+            let comps = color.components ?? [0, 0, 0, 1]
+            let luminance = comps.count >= 3 ? 0.2126*comps[0] + 0.7152*comps[1] + 0.0722*comps[2] : comps[0]
+            let halo = luminance > 0.55 ? CGColor(gray: 0, alpha: 0.85) : CGColor(gray: 1, alpha: 0.9)
+            let haloLine = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font, NSAttributedString.Key(kCTForegroundColorAttributeName as String): halo]))
+            let d = max(1, size / 14)
+            for (dx, dy) in [(-d, 0), (d, 0), (0, -d), (0, d), (-d, -d), (d, d), (-d, d), (d, -d)] {
+                ctx.textPosition = CGPoint(x: point.x + dx, y: point.y + dy); CTLineDraw(haloLine, ctx)
+            }
+        }
         ctx.textPosition = point; CTLineDraw(line, ctx)
     }
     private static func backdrop(_ image: CGImage, config: BackdropConfig) -> CGImage? {
@@ -122,5 +181,25 @@ public enum AnnotationRenderer {
         guard let data = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
         let alpha = Double(data[3])/255; guard alpha > 0 else { return AnnotationColor(r: 0, g: 0, b: 0, a: 0) }
         return AnnotationColor(r: Double(data[0])/255/alpha, g: Double(data[1])/255/alpha, b: Double(data[2])/255/alpha, a: alpha)
+    }
+}
+
+extension AnnotationRenderer {
+    /// Estimates the local background around a point by averaging a ring of samples, so an eraser stroke blends into the screenshot.
+    public static func localBackgroundColor(in image: CGImage, around point: CGPoint, radius: CGFloat = 22) -> AnnotationColor {
+        var samples: [AnnotationColor] = []
+        let rings: [CGFloat] = [radius, radius * 0.65]
+        for ring in rings {
+            for i in 0..<12 {
+                let angle = CGFloat(i) / 12 * .pi * 2
+                let p = CGPoint(x: point.x + cos(angle) * ring, y: point.y + sin(angle) * ring)
+                guard p.x >= 0, p.y >= 0, p.x < CGFloat(image.width), p.y < CGFloat(image.height) else { continue }
+                if let c = sampleColor(in: image, at: p), c.a > 0.05 { samples.append(c) }
+            }
+        }
+        guard !samples.isEmpty else { return sampleColor(in: image, at: point) ?? .white }
+        // Use the median-ish sample: sort by luminance and pick the middle to avoid mixing foreground ink.
+        let sorted = samples.sorted { (0.2126*$0.r + 0.7152*$0.g + 0.0722*$0.b) < (0.2126*$1.r + 0.7152*$1.g + 0.0722*$1.b) }
+        return sorted[sorted.count / 2]
     }
 }
