@@ -951,7 +951,18 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     private func installMonitors() {
         removeMonitors()
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.shouldHandleKey(event) else { return event }
+            guard let self else { return event }
+            if let text = NSApp.keyWindow?.firstResponder as? NSTextView,
+               event.window === NSApp.keyWindow,
+               (event.window === self.panel || event.window === self.previewController.keyPanel) {
+                let action = TextShortcutRouter.action(keyCode: event.keyCode, commandOnly: event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, textViewFocused: true, selectionLength: text.selectedRange().length)
+                switch action {
+                case .copySelection: text.copy(nil); self.monitor.captureTextViewCopy(); return nil
+                case .selectAll: text.selectAll(nil); return nil
+                case .existing: break
+                }
+            }
+            guard self.shouldHandleKey(event) else { return event }
             return self.handleShortcut(event) ? nil : event
         }
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in

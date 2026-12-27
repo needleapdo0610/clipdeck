@@ -5,9 +5,12 @@ private final class DraggablePreviewImageView: NSImageView {
     override var mouseDownCanMoveWindow: Bool { true }
 }
 
+private final class KeyPreviewPanel: NSPanel { override var canBecomeKey: Bool { true } }
+
 public final class QuickPreviewPanelController {
     private var panel: NSPanel?
     public var isVisible: Bool { panel?.isVisible == true }
+    public var keyPanel: NSPanel? { panel }
 
     public func toggle(for item: ClipItem, above drawerFrame: NSRect, onOpen: (() -> Void)? = nil, onEdit: (() -> Void)? = nil, onOCR: (() -> Void)? = nil, onCopy: @escaping () -> Void, onPaste: @escaping () -> Void) {
         if isVisible {
@@ -37,7 +40,7 @@ public final class QuickPreviewPanelController {
         let visibleFrame = screen?.visibleFrame ?? NSRect(x: drawerFrame.minX, y: drawerFrame.minY, width: max(drawerFrame.width, 640), height: drawerFrame.height + 524)
         let rect = QuickPreviewLayout.frame(imageSize: imageSize, extraContentHeight: hasOCR ? 64 : 0, drawerFrame: drawerFrame, visibleFrame: visibleFrame)
 
-        let p = NSPanel(
+        let p = KeyPreviewPanel(
             contentRect: rect,
             styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
             backing: .buffered,
