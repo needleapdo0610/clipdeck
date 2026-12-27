@@ -14,14 +14,17 @@ enum CanvasBackdrop {
         let height = max(1, min(4096, Int((canvas.height * pixelScale).rounded())))
         // Key on aspect and pixel size so the pattern is identical on screen and in export.
         let aspect = Int((CGFloat(width) / CGFloat(height) * 20).rounded())
-        let key = "\(style.rawValue)|\(aspect)|\(style == .auto ? ObjectIdentifier(base).hashValue : 0)" as NSString
+        let textured = style == .rustStone || style == .concrete || style == .slate || style == .paper
+        let key = "\(style.rawValue)|\(aspect)|\(textured ? "\(width)x\(height)" : "")|\(style == .auto ? ObjectIdentifier(base).hashValue : 0)" as NSString
         if let image = cache.object(forKey: key) {
             ctx.saveGState(); ctx.interpolationQuality = .high; ctx.draw(image, in: canvas); ctx.restoreGState()
             return
         }
         let image: CGImage?
         switch style {
-        case .rustStone, .concrete, .slate, .paper:
+        case .rustStone:
+            image = rustStone(width: width, height: height)
+        case .concrete, .slate, .paper:
             image = texture(style, width: width, height: height)
         default:
             image = mesh(colors: style == .auto ? palette(of: base) : gradientColors(style), width: width, height: height)
@@ -35,7 +38,7 @@ enum CanvasBackdrop {
 
     private static func gradientColors(_ style: CanvasFillStyle) -> [NSColor] {
         switch style {
-        case .lavender: return [color(0xB8A9DC), color(0xE8B9C2), color(0xF3D2B8), color(0xC9B6E4)]
+        case .lavender: return [color(0xA99BDD), color(0xC3B4E6), color(0x8F86C9), color(0xD2C6EE)]
         case .ocean: return [color(0x3F6FA8), color(0x4FA3AE), color(0x8FC9C4), color(0x5B86C4)]
         case .graphite: return [color(0x2C3038), color(0x454B57), color(0x5C6370), color(0x343943)]
         case .sand: return [color(0xE9D8BF), color(0xF4EADA), color(0xD9C1A2), color(0xEEDFC9)]
@@ -105,10 +108,8 @@ enum CanvasBackdrop {
         case .slate: palette = TexturePalette(dark: rgb(0x1B222A), mid: rgb(0x333E49), light: rgb(0x55636F), accent: rgb(0x3E4C5A), lightStrength: 0.16, shadowStrength: 0.40)
         default: palette = TexturePalette(dark: rgb(0xCDBFA8), mid: rgb(0xE6DCCA), light: rgb(0xF6F0E4), accent: rgb(0xD8C8AE), lightStrength: 0.08, shadowStrength: 0.16)
         }
-        // Render at a moderate size; texture detail does not need full resolution and upscaling stays smooth.
-        // Always generate at a fixed resolution for this aspect so thumbnails cannot poison the cache.
-        let ratio = CGFloat(width) / CGFloat(height)
-        let w = max(2, Int(ratio >= 1 ? 1400 : 1400 * ratio)), h = max(2, Int(ratio >= 1 ? 1400 / ratio : 1400))
+        // Generate at the requested pixel size so grain stays crisp at 2x and with large padding.
+        let w = max(2, width), h = max(2, height)
         let extent = CGRect(x: 0, y: 0, width: w, height: h)
         
         func noise(cells: Int, seed: UInt32) -> CIImage {
@@ -187,6 +188,91 @@ enum CanvasBackdrop {
         guard let composed = bitmap.makeImage() else { return nil }
         cg = composed
         return cg
+    }
+
+
+    /// Dark warm rust-brown stone generated per pixel at the requested output size, so 2x exports stay crisp.
+    private static func rustStone(width w: Int, height h: Int) -> CGImage? {
+        func hash(_ x: Int, _ y: Int, _ seed: UInt32) -> Float {
+            var n = UInt32(truncatingIfNeeded: x) &* 374761393 &+ UInt32(truncatingIfNeeded: y) &* 668265263 &+ seed &* 2246822519
+            n = (n ^ (n >> 13)) &* 1274126177
+            n ^= n >> 16
+            return Float(n & 0xFFFFFF) / Float(0xFFFFFF)
+        }
+        // Quintic value noise; each octave is rotated so the lattice never lines up into blocks.
+        func noise(_ x: Float, _ y: Float, _ seed: UInt32) -> Float {
+            let xi = floor(x), yi = floor(y)
+            let fx = x - xi, fy = y - yi
+            let ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10), uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10)
+            let x0 = Int(xi), y0 = Int(yi)
+            let a = hash(x0, y0, seed), b = hash(x0 + 1, y0, seed), c = hash(x0, y0 + 1, seed), d = hash(x0 + 1, y0 + 1, seed)
+            return (a + (b - a) * ux) * (1 - uy) + (c + (d - c) * ux) * uy
+        }
+        func fbm(_ x: Float, _ y: Float, _ seed: UInt32, octaves: Int) -> Float {
+            var sum: Float = 0, amp: Float = 0.5, norm: Float = 0, f: Float = 1
+            var px = x, py = y
+            for o in 0..<octaves {
+                sum += amp * noise(px * f, py * f, seed &+ UInt32(o) * 101)
+                norm += amp; amp *= 0.5; f *= 2.07
+                let rx = px * 0.8 - py * 0.6, ry = px * 0.6 + py * 0.8
+                px = rx + 17.3; py = ry + 9.1
+            }
+            return sum / norm
+        }
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue), let data = ctx.data else { return nil }
+        let p = data.assumingMemoryBound(to: UInt8.self)
+        // Feature sizes in pixels, scaled so the look is stable across output sizes.
+        let unit = Float(max(w, h)) / 1400
+        let dark: (Float, Float, Float) = (0.150, 0.122, 0.100)   // ~#261F1A
+        let light: (Float, Float, Float) = (0.300, 0.235, 0.172)  // ~#4D3C2C
+        let rust: (Float, Float, Float) = (0.55, 0.30, 0.15)
+        let orange: (Float, Float, Float) = (0.70, 0.41, 0.19)
+        let angle: Float = -0.42
+        let ca = cos(angle), sa = sin(angle)
+        let span = hypot(Float(w), Float(h))
+        let fw = Float(w), fh = Float(h)
+        for y in 0..<h {
+            for x in 0..<w {
+                let px = Float(x) / unit, py = Float(y) / unit
+                // Gentle domain warp breaks up any remaining grid alignment.
+                let wx = px + 18 * (fbm(px / 70, py / 70, 5, octaves: 2) - 0.5)
+                let wy = py + 18 * (fbm(px / 70 + 3.7, py / 70 + 1.9, 6, octaves: 2) - 0.5)
+                let broad = fbm(wx / 110, wy / 110, 11, octaves: 4)
+                let medium = fbm(wx / 26, wy / 26, 23, octaves: 3)
+                let fine = noise(px / 1.6, py / 1.6, 37)
+                let speck = hash(x, y, 53)
+                var t = 0.50 * broad + 0.28 * medium + 0.12 * fine + 0.10 * speck
+                t = min(1, max(0, (t - 0.5) * 1.25 + 0.5))
+                var r = dark.0 + (light.0 - dark.0) * t
+                var g = dark.1 + (light.1 - dark.1) * t
+                var b = dark.2 + (light.2 - dark.2) * t
+                // Sparse rust flecks: small irregular chips gathered in loose clusters.
+                let chip = noise(px / 2.4, py / 2.4, 71)
+                let cluster = fbm(px / 55, py / 55, 91, octaves: 2)
+                let blotch = fbm(px / 9, py / 9, 83, octaves: 2)
+                if blotch > 0.62 && cluster > 0.46 {
+                    let k = min(1, (blotch - 0.62) / 0.12) * min(1, (cluster - 0.46) / 0.18) * 0.22
+                    r += (rust.0 - r) * k; g += (rust.1 - g) * k; b += (rust.2 - b) * k
+                }
+                if chip > 0.74 && cluster > 0.50 {
+                    let k = min(1, (chip - 0.74) / 0.10) * min(1, (cluster - 0.50) / 0.16) * 0.55
+                    let c = chip > 0.86 ? orange : rust
+                    r += (c.0 - r) * k; g += (c.1 - g) * k; b += (c.2 - b) * k
+                }
+                // Soft diagonal window light: a few wide, heavily feathered bands, about 10-18% luminance.
+                let dx = Float(x) - fw / 2, dy = Float(y) - fh / 2
+                let u = (dx * ca - dy * sa) / span + 0.5
+                func band(_ center: Float, _ width: Float) -> Float { let d = (u - center) / width; return exp(-d * d) }
+                let lum = 1 + 0.18 * band(0.20, 0.17) - 0.18 * band(0.48, 0.16) + 0.16 * band(0.76, 0.15) - 0.10 * band(0.02, 0.12)
+                r *= lum; g *= lum; b *= lum
+                let i = (y * w + x) * 4
+                p[i] = UInt8(min(255, max(0, r * 255)))
+                p[i + 1] = UInt8(min(255, max(0, g * 255)))
+                p[i + 2] = UInt8(min(255, max(0, b * 255)))
+                p[i + 3] = 255
+            }
+        }
+        return ctx.makeImage()
     }
 
     /// Soft diagonal bands of sunlight and shadow, like light through blinds or leaves.
