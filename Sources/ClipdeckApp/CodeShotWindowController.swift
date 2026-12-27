@@ -26,6 +26,19 @@ private final class CodeShotCanvas: NSView {
     override var isFlipped: Bool { true }
 }
 
+private final class RoundedCodeShotPreview: NSImageView {
+    override func draw(_ dirtyRect: NSRect) {
+        guard let image, image.size.width > 0, image.size.height > 0 else { return }
+        let scale = min(bounds.width / image.size.width, bounds.height / image.size.height)
+        let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+        let rect = NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(roundedRect: rect, xRadius: 12, yRadius: 12).addClip()
+        super.draw(dirtyRect)
+        NSGraphicsContext.restoreGraphicsState()
+    }
+}
+
 private final class CodeShotSwatch: NSButton {
     let color: NSColor
     let checker: Bool
@@ -38,15 +51,15 @@ private final class CodeShotSwatch: NSButton {
         setButtonType(.momentaryChange)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
-    override var intrinsicContentSize: NSSize { NSSize(width: 24, height: 28) }
+    override var intrinsicContentSize: NSSize { NSSize(width: 28, height: 32) }
     override func draw(_ dirtyRect: NSRect) {
-        let rect = NSRect(x: 3, y: 5, width: 18, height: 18)
+        let rect = NSRect(x: 2, y: 4, width: 24, height: 24)
         let path = NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5)
         NSGraphicsContext.saveGraphicsState(); path.addClip(); color.setFill(); rect.fill()
         if checker {
             NSColor.white.withAlphaComponent(0.38).setFill()
-            NSRect(x: rect.minX, y: rect.minY, width: 9, height: 9).fill()
-            NSRect(x: rect.midX, y: rect.midY, width: 9, height: 9).fill()
+            NSRect(x: rect.minX, y: rect.minY, width: 12, height: 12).fill()
+            NSRect(x: rect.midX, y: rect.midY, width: 12, height: 12).fill()
         }
         NSGraphicsContext.restoreGraphicsState()
         (selected ? NSColor(calibratedRed: 0.298, green: 0.545, blue: 0.961, alpha: 1) : NSColor.white.withAlphaComponent(0.18)).setStroke()
@@ -58,7 +71,7 @@ private final class CodeShotSwatch: NSButton {
 final class CodeShotWindowController: NSWindowController, NSWindowDelegate, NSTextViewDelegate, NSTextFieldDelegate {
     private static var open: [CodeShotWindowController] = []
     private let code = NSTextView()
-    private let preview = NSImageView()
+    private let preview = RoundedCodeShotPreview()
     private let editor = NSScrollView()
     private let language = NSPopUpButton()
     private let filename = NSTextField(string: "snippet.txt")
@@ -74,11 +87,11 @@ final class CodeShotWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var renderWork: DispatchWorkItem?
     private var titleEdited = false
 
-    static func show(saveClip: @escaping (Data, String) -> Void, editImage: @escaping (CGImage) -> Void) {
-        let controller = CodeShotWindowController(saveClip: saveClip, editImage: editImage)
+    static func show(initialText: String? = nil, saveClip: @escaping (Data, String) -> Void, editImage: @escaping (CGImage) -> Void) {
+        let controller = CodeShotWindowController(initialText: initialText, saveClip: saveClip, editImage: editImage)
         open.append(controller); controller.showWindow(nil); NSApp.activate(ignoringOtherApps: true); controller.window?.makeKeyAndOrderFront(nil); controller.window?.makeFirstResponder(nil)
     }
-    private init(saveClip: @escaping (Data, String) -> Void, editImage: @escaping (CGImage) -> Void) {
+    private init(initialText: String?, saveClip: @escaping (Data, String) -> Void, editImage: @escaping (CGImage) -> Void) {
         self.saveClip = saveClip; self.editImage = editImage
         let window = CodeShotWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 740), styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "New Code Shot"; window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
@@ -87,7 +100,7 @@ final class CodeShotWindowController: NSWindowController, NSWindowDelegate, NSTe
         super.init(window: window); window.delegate = self
         window.shortcut = { [weak self] event in self?.handleShortcut(event) ?? false }
         window.escape = { [weak self] in guard let self else { return }; if self.editing { self.setEditing(false) } else { self.window?.close() } }
-        buildUI(); code.string = NSPasteboard.general.string(forType: .string) ?? ""; refresh()
+        buildUI(); code.string = initialText ?? NSPasteboard.general.string(forType: .string) ?? ""; refresh()
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
     func windowWillClose(_ notification: Notification) { renderWork?.cancel(); Self.open.removeAll { $0 === self } }
@@ -95,10 +108,11 @@ final class CodeShotWindowController: NSWindowController, NSWindowDelegate, NSTe
     private func buildUI() {
         guard let window else { return }
         let root = CodeShotCanvas(); root.wantsLayer = true; window.contentView = root
+        preview.wantsLayer = true; preview.layer?.cornerRadius = 14; preview.layer?.cornerCurve = .continuous; preview.layer?.masksToBounds = true
         preview.imageScaling = .scaleProportionallyUpOrDown; preview.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(preview)
-        editor.drawsBackground = false; editor.hasVerticalScroller = true; editor.hasHorizontalScroller = true
-        editor.borderType = .noBorder; editor.wantsLayer = true; editor.layer?.cornerRadius = 12; editor.layer?.masksToBounds = true
+        editor.scrollerStyle = .overlay; editor.drawsBackground = false; editor.hasVerticalScroller = true; editor.hasHorizontalScroller = true
+        editor.borderType = .noBorder; editor.wantsLayer = true; editor.layer?.cornerRadius = 12; editor.layer?.cornerCurve = .continuous; editor.layer?.masksToBounds = true
         editor.layer?.borderWidth = 1; editor.layer?.borderColor = NSColor.white.withAlphaComponent(0.1).cgColor
         editor.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(editor); editor.isHidden = true
         code.isRichText = false; code.isAutomaticQuoteSubstitutionEnabled = false; code.isAutomaticDashSubstitutionEnabled = false
@@ -108,7 +122,7 @@ final class CodeShotWindowController: NSWindowController, NSWindowDelegate, NSTe
         editor.documentView = code
 
         let bar = NSVisualEffectView(); bar.material = .hudWindow; bar.blendingMode = .withinWindow; bar.state = .active
-        bar.wantsLayer = true; bar.layer?.cornerRadius = 12; bar.layer?.borderWidth = 1; bar.layer?.borderColor = NSColor.white.withAlphaComponent(0.1).cgColor
+        bar.wantsLayer = true; bar.layer?.cornerRadius = 12; bar.layer?.cornerCurve = .continuous; bar.layer?.borderWidth = 1; bar.layer?.borderColor = NSColor.white.withAlphaComponent(0.1).cgColor
         bar.layer?.shadowColor = NSColor.black.cgColor; bar.layer?.shadowOpacity = 0.35; bar.layer?.shadowRadius = 18; bar.layer?.shadowOffset = CGSize(width: 0, height: -5)
         bar.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(bar)
         bar.setContentHuggingPriority(.required, for: .vertical); bar.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -138,7 +152,7 @@ final class CodeShotWindowController: NSWindowController, NSWindowDelegate, NSTe
             let button = CodeShotSwatch(color: color, checker: fill == .transparent, target: self, action: #selector(selectFill(_:)))
             button.tag = index; button.toolTip = fill.title; fillButtons.append(button)
         }
-        let first = row([language, separator(), label("Theme"), row(themeButtons, spacing: 5), separator(), label("Backdrop"), row(fillButtons, spacing: 5)])
+        let first = row([language, separator(), label("Theme"), row(themeButtons, spacing: 2), separator(), label("Backdrop"), row(fillButtons, spacing: 2)])
         for (index, item) in CodePadding.allCases.enumerated() {
             let button = EditorBarButton(style: .toggle, title: item.title, target: self, action: #selector(selectPadding(_:)))
             button.tag = index; paddingButtons.append(button)
@@ -148,17 +162,17 @@ final class CodeShotWindowController: NSWindowController, NSWindowDelegate, NSTe
         frameButton = EditorBarButton(style: .icon, symbol: "macwindow", target: self, action: #selector(toggleFrame)); frameButton.toolTip = "Window frame"
         filename.delegate = self; filename.font = .systemFont(ofSize: 12); filename.placeholderString = "Title"; filename.isBordered = false; filename.focusRingType = .none
         filename.drawsBackground = true; filename.wantsLayer = true; filename.layer?.cornerRadius = 6; filename.backgroundColor = NSColor.white.withAlphaComponent(0.06); filename.textColor = .labelColor
-        filename.widthAnchor.constraint(equalToConstant: 120); filename.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        filename.widthAnchor.constraint(equalToConstant: 120).isActive = true; filename.heightAnchor.constraint(equalToConstant: 22).isActive = true
         codeButton = EditorBarButton(style: .toggle, symbol: "chevron.left.forwardslash.chevron.right", title: "Edit code", target: self, action: #selector(toggleEditing))
         let annotate = EditorBarButton(style: .labeled, symbol: "pencil.tip", title: "Annotate", target: self, action: #selector(edit)); annotate.toolTip = "Open the image in the annotation editor"
         let save = EditorBarButton(style: .labeled, title: "Save PNG", target: self, action: #selector(saveImage))
-        let copy = EditorBarButton(style: .primary, title: "Copy ⌘C", target: self, action: #selector(copyImage))
+        let copy = EditorBarButton(style: .primary, title: "Copy ⌘C", target: self, action: #selector(copyImage)); copy.primaryColor = NSColor(srgbRed: 0.16, green: 0.36, blue: 0.78, alpha: 1)
         let second = row([label("Padding"), paddingPill, separator(), numbersButton, frameButton, separator(), filename, separator(), codeButton, annotate, save, copy])
         let rows = NSStackView(views: [first, second]); rows.orientation = .vertical; rows.alignment = .centerX; rows.spacing = 8
         rows.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14); rows.translatesAutoresizingMaskIntoConstraints = false; bar.addSubview(rows); rows.setHuggingPriority(.required, for: .vertical)
         NSLayoutConstraint.activate([
             rows.leadingAnchor.constraint(equalTo: bar.leadingAnchor), rows.trailingAnchor.constraint(equalTo: bar.trailingAnchor), rows.topAnchor.constraint(equalTo: bar.topAnchor), rows.bottomAnchor.constraint(equalTo: bar.bottomAnchor),
-            bar.centerXAnchor.constraint(equalTo: root.centerXAnchor), bar.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -24), bar.heightAnchor.constraint(equalToConstant: 92), bar.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 20), bar.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
+            bar.centerXAnchor.constraint(equalTo: root.centerXAnchor), bar.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -24), bar.heightAnchor.constraint(equalToConstant: 100), bar.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 20), bar.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
             preview.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 40), preview.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -40), preview.topAnchor.constraint(equalTo: root.topAnchor, constant: 48), preview.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -32),
             editor.leadingAnchor.constraint(equalTo: preview.leadingAnchor), editor.trailingAnchor.constraint(equalTo: preview.trailingAnchor), editor.topAnchor.constraint(equalTo: preview.topAnchor), editor.bottomAnchor.constraint(equalTo: preview.bottomAnchor)
         ])
@@ -205,7 +219,7 @@ final class CodeShotWindowController: NSWindowController, NSWindowDelegate, NSTe
         let selected = max(0, language.indexOfSelectedItem), detected = CodeLanguage.detect(code.string)
         language.item(at: 0)?.title = "Auto · \(detected.title)"
         let selectedLanguage = CodeLanguage.allCases[selected]
-        if !titleEdited { filename.stringValue = (selectedLanguage == .auto ? detected : selectedLanguage).defaultFilename }
+        if !titleEdited { filename.stringValue = (selectedLanguage == .auto ? detected : selectedLanguage).filename(for: code.string) }
         var options = CodeShotOptions(); options.lineNumbers = numbersOn; options.windowFrame = frameOn; options.title = filename.stringValue; options.backdrop = fills[fillIndex]; options.padding = CodePadding.allCases[paddingIndex]
         image = CodeShotRenderer.render(code: code.string, language: selectedLanguage, theme: CodeTheme.allCases[themeIndex], options: options)
         if editing { highlightCode() }
@@ -213,12 +227,12 @@ final class CodeShotWindowController: NSWindowController, NSWindowDelegate, NSTe
         if let image { preview.image = NSImage(cgImage: image, size: NSSize(width: CGFloat(image.width)/2, height: CGFloat(image.height)/2)) } else { preview.image = nil }
     }
     private func handleShortcut(_ event: NSEvent) -> Bool {
-        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
-        if key == "c" {
+        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else { return false }
+        if event.keyCode == 8 {
             if window?.firstResponder === code && code.selectedRange().length > 0 { return false }
             copyImage(); return true
         }
-        if key == "s" { saveImage(); return true }
+        if event.keyCode == 1 { saveImage(); return true }
         return false
     }
     @objc private func copyImage() {

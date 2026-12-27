@@ -9,12 +9,18 @@ public enum CodeLanguage: String, CaseIterable, Sendable {
     public var defaultFilename: String {
         let ext: String
         switch self {
-        case .swift: ext = "swift"; case .typescript: ext = "tsx"; case .javascript: ext = "jsx"
+        case .swift: ext = "swift"; case .typescript: ext = "ts"; case .javascript: ext = "js"
         case .python: ext = "py"; case .rust: ext = "rs"; case .go: ext = "go"
         case .json: ext = "json"; case .shell: ext = "sh"; case .sql: ext = "sql"
         case .html: ext = "html"; case .css: ext = "css"; case .auto, .plain: ext = "txt"
         }
         return "snippet.\(ext)"
+    }
+    public func filename(for code: String) -> String {
+        let jsx = code.range(of: #"<[A-Za-z][\w.:-]*(?:\s[^<>]*|\s*/?)>"#, options: .regularExpression) != nil
+        if jsx && self == .typescript { return "snippet.tsx" }
+        if jsx && self == .javascript { return "snippet.jsx" }
+        return defaultFilename
     }
     public static func detect(_ code: String) -> CodeLanguage {
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -24,7 +30,7 @@ public enum CodeLanguage: String, CaseIterable, Sendable {
             (.python, [("^#!.*python", 12), ("(?m)^\\s*(async )?def ", 7), ("\\bself\\b", 4), ("(?m)^\\s*(from \\w+ import|import \\w+)", 2)]),
             (.rust, [("\\bfn\\s+\\w+", 7), ("\\blet mut\\b|\\bimpl\\b|\\buse .*::", 6)]),
             (.go, [("(?m)^package \\w+", 8), (":=", 5), ("\\bfunc\\s+\\w+", 3)]),
-            (.swift, [("\\bfunc\\s+\\w+", 5), ("\\b(guard|var|let)\\b", 2), ("\\b(import SwiftUI|import Foundation|struct \\w+: View)\\b", 8)]),
+            (.swift, [("\\bfunc\\s+\\w+", 12), ("\\b(guard|throws)\\b|->", 6), ("\\b(var|let)\\b", 2), ("\\b(import SwiftUI|import Foundation|struct \\w+: View)\\b", 8)]),
             (.typescript, [("\\b(interface|type)\\s+\\w+", 7), (":\\s*(string|number|boolean|[A-Z]\\w*)\\b", 5), ("\\bas const\\b", 3)]),
             (.html, [("</?[a-zA-Z][^>]*>", 6), ("<!DOCTYPE", 8)]),
             (.css, [("[.#][\\w-]+\\s*\\{", 6), ("[\\w-]+\\s*:\\s*[^;]+;", 2)]),
@@ -222,13 +228,13 @@ public enum CodeShotRenderer {
         let resolved = language == .auto ? CodeLanguage.detect(code) : language
         let rows = CodeShotLayout.rows(code, language: resolved)
         let lines = rows.map(\.text)
-        let font = resolved == .plain ? NSFont.systemFont(ofSize: 15) : NSFont.monospacedSystemFont(ofSize: 15, weight: .regular)
-        let ctFont = CTFontCreateWithName(font.fontName as CFString, 15, nil)
+        let font = resolved == .plain ? NSFont.systemFont(ofSize: 16) : NSFont.monospacedSystemFont(ofSize: 16, weight: .regular)
+        let ctFont = CTFontCreateWithName(font.fontName as CFString, 16, nil)
         let charWidth = CTLineGetTypographicBounds(CTLineCreateWithAttributedString(NSAttributedString(string: "M", attributes: [.font: font])), nil, nil, nil)
         let gutter: CGFloat = options.lineNumbers ? CGFloat(String(lines.count).count) * charWidth + 24 : 0
         let measuredWidth = lines.map { CTLineGetTypographicBounds(CTLineCreateWithAttributedString(NSAttributedString(string: $0, attributes: [.font: font])), nil, nil, nil) }.max() ?? 0
         let width = ceil(max(260, measuredWidth + 64 + gutter))
-        let lineHeight: CGFloat = resolved == .plain ? 24 : 23, bar: CGFloat = options.windowFrame ? 40 : 0
+        let lineHeight: CGFloat = resolved == .plain ? 25 : 25, bar: CGFloat = options.windowFrame ? 40 : 0
         let height = CGFloat(lines.count) * lineHeight + 56 + bar, pad = options.padding.amount
         let total = CGSize(width: width + 2 * pad, height: height + 2 * pad)
         guard let ctx = CGContext(data: nil, width: Int(total.width * 2), height: Int(total.height * 2), bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
@@ -246,7 +252,7 @@ public enum CodeShotRenderer {
         if options.windowFrame {
             let content = CGRect(x: rect.minX, y: rect.minY, width: width, height: height - bar)
             CanvasCard.titleBar(content: content, barHeight: bar, color: theme.titleBar, separator: nil, in: ctx)
-            let title = options.title ?? resolved.defaultFilename
+            let title = options.title ?? resolved.filename(for: code)
             let titleFont = CTFontCreateUIFontForLanguage(.system, 12, nil) ?? ctFont
             let titleLine = CTLineCreateWithAttributedString(NSAttributedString(string: title, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): titleFont]))
             let titleWidth = CGFloat(CTLineGetTypographicBounds(titleLine, nil, nil, nil))

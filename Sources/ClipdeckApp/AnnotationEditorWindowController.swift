@@ -583,6 +583,7 @@ class EditorBarButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     private var symbolSide: CGFloat { style == .icon ? 16 : 13 }
+    var primaryColor: NSColor = EditorPalette.primary
     private var titleFont: NSFont { .systemFont(ofSize: 12, weight: style == .primary ? .semibold : .medium) }
     override var intrinsicContentSize: NSSize {
         let textWidth = title.isEmpty ? 0 : (title as NSString).size(withAttributes: [.font: titleFont]).width
@@ -605,7 +606,7 @@ class EditorBarButton: NSButton {
         let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7)
         var foreground = EditorPalette.text.withAlphaComponent(0.86)
         if style == .primary {
-            (hovered && isEnabled ? EditorPalette.primary.blended(withFraction: 0.12, of: .white) ?? EditorPalette.primary : EditorPalette.primary).setFill(); pill.fill()
+            (hovered && isEnabled ? primaryColor.blended(withFraction: 0.12, of: .white) ?? primaryColor : primaryColor).setFill(); pill.fill()
             foreground = .white
         } else if isActive {
             (style == .toggle ? EditorPalette.accent.withAlphaComponent(0.55) : EditorPalette.accent).setFill(); pill.fill()

@@ -100,7 +100,7 @@ enum CanvasBackdrop {
     private static func texture(_ style: CanvasFillStyle, width: Int, height: Int) -> CGImage? {
         let palette: TexturePalette
         switch style {
-        case .rustStone: palette = TexturePalette(dark: rgb(0x2B1E17), mid: rgb(0x5E4230), light: rgb(0x96704C), accent: rgb(0xA4552A), lightStrength: 0.22, shadowStrength: 0.46)
+        case .rustStone: palette = TexturePalette(dark: rgb(0x2B1E17), mid: rgb(0x5E4230), light: rgb(0x96704C), accent: rgb(0xA4552A), lightStrength: 0.26, shadowStrength: 0.56)
         case .concrete: palette = TexturePalette(dark: rgb(0x6E6D6A), mid: rgb(0x9C9A95), light: rgb(0xC4C1BA), accent: rgb(0x8A8780), lightStrength: 0.16, shadowStrength: 0.26)
         case .slate: palette = TexturePalette(dark: rgb(0x1B222A), mid: rgb(0x333E49), light: rgb(0x55636F), accent: rgb(0x3E4C5A), lightStrength: 0.16, shadowStrength: 0.40)
         default: palette = TexturePalette(dark: rgb(0xCDBFA8), mid: rgb(0xE6DCCA), light: rgb(0xF6F0E4), accent: rgb(0xD8C8AE), lightStrength: 0.08, shadowStrength: 0.16)
@@ -149,14 +149,14 @@ enum CanvasBackdrop {
             return CIImage(cgImage: image).clampedToExtent().applyingGaussianBlur(sigma: 0.7).cropped(to: extent)
         }
         // Large blotches, medium mottling, fine grain.
-        let big = noise(cells: 5, seed: 11)
-        let medium = noise(cells: 22, seed: 23)
-        let fine = grain(seed: 37)
+        let big = noise(cells: style == .rustStone ? 7 : 5, seed: 11)
+        let medium = noise(cells: style == .rustStone ? 26 : 22, seed: 23)
+        let fine = style == .rustStone ? noise(cells: 48, seed: 37) : grain(seed: 37)
         func contrast(_ image: CIImage, _ amount: CGFloat) -> CIImage {
             image.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0, kCIInputContrastKey: amount, kCIInputBrightnessKey: 0])
         }
-        var surface = contrast(big, 2.2).applyingFilter("CIMultiplyBlendMode", parameters: [kCIInputBackgroundImageKey: contrast(medium, 1.6)])
-        surface = surface.applyingFilter("CISoftLightBlendMode", parameters: [kCIInputBackgroundImageKey: contrast(fine, 1.2)])
+        var surface = contrast(big, 2.2).applyingFilter("CIMultiplyBlendMode", parameters: [kCIInputBackgroundImageKey: contrast(medium, style == .rustStone ? 2.0 : 1.6)])
+        surface = surface.applyingFilter("CISoftLightBlendMode", parameters: [kCIInputBackgroundImageKey: contrast(fine, style == .rustStone ? 0.45 : 1.2)])
         // Map grayscale surface onto the palette.
         func vec(_ c: (CGFloat, CGFloat, CGFloat), _ scale: CGFloat = 1) -> CIVector { CIVector(x: c.0 * scale, y: c.1 * scale, z: c.2 * scale, w: 0) }
         let d = palette.dark, l = palette.light
@@ -168,7 +168,7 @@ enum CanvasBackdrop {
             "inputBiasVector": CIVector(x: d.0, y: d.1, z: d.2, w: 0)])
         // Rust / accent patches from a separate blotch field, thresholded softly.
         if style == .rustStone || style == .paper {
-            let patches = contrast(noise(cells: 9, seed: 71), 2.6)
+            let patches = contrast(noise(cells: style == .rustStone ? 12 : 9, seed: 71), 2.6)
                 .applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0), "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)])
             let a = palette.accent
             let tinted = patches.applyingFilter("CIColorMatrix", parameters: [
@@ -210,7 +210,7 @@ enum CanvasBackdrop {
             let tone: CGFloat = band.2 ? 1 : 0
             let c = CGColor(gray: tone, alpha: peak)
             let edge = CGColor(gray: tone, alpha: 0)
-            guard let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [edge, c, c, edge] as CFArray, locations: [0, 0.35, 0.65, 1]) else { continue }
+            guard let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [edge, c, c, edge] as CFArray, locations: [0, 0.2, 0.8, 1]) else { continue }
             let cx = band.0 * span, half = band.1 * span
             ctx.saveGState()
             ctx.clip(to: CGRect(x: cx - half, y: -span, width: half * 2, height: span * 2))
