@@ -270,13 +270,16 @@ enum CanvasBackdrop {
     }
 
     /// Soft diagonal window light laid over the finished image, including the card.
-    /// Three broad mullion bands: lit areas are about 20% brighter than the shadows.
-    static func applyRustWindowLight(in ctx: CGContext) {
+    /// Three broad mullion bands. The backdrop differs by about 45% between lit and shadow;
+    /// `card`, in top-left pixel coordinates, is lit more gently so code stays readable.
+    static func applyRustWindowLight(in ctx: CGContext, card: CGRect? = nil, cardRadius: CGFloat = 0) {
         guard let data = ctx.data else { return }
         let w = ctx.width, h = ctx.height, stride = ctx.bytesPerRow
         guard w > 1, h > 1 else { return }
         let p = data.assumingMemoryBound(to: UInt8.self)
         let span = Float(w + h)
+        let cardRect = card
+        let radius = Float(max(0, cardRadius))
         func smooth(_ t: Float) -> Float {
             let x = min(1, max(0, t))
             return x * x * (3 - 2 * x)
@@ -286,6 +289,17 @@ enum CanvasBackdrop {
             let d = abs(u - center)
             return 1 - smooth((d - (half - feather)) / max(feather, 0.001))
         }
+        func insideCard(_ x: Int, _ row: Int) -> Bool {
+            guard let cardRect else { return false }
+            let px = Float(x) + 0.5, py = Float(row) + 0.5
+            let minX = Float(cardRect.minX), maxX = Float(cardRect.maxX)
+            let minY = Float(cardRect.minY), maxY = Float(cardRect.maxY)
+            if px < minX || px > maxX || py < minY || py > maxY { return false }
+            let cx = min(max(px, minX + radius), maxX - radius)
+            let cy = min(max(py, minY + radius), maxY - radius)
+            let dx = px - cx, dy = py - cy
+            return dx * dx + dy * dy <= radius * radius || radius == 0
+        }
         DispatchQueue.concurrentPerform(iterations: h) { row in
             for x in 0..<w {
                 // Bitmap rows start at the top. Bands slope from upper left toward lower right, matching the reference.
@@ -294,12 +308,13 @@ enum CanvasBackdrop {
                 let shadow = band(u, 0.50, 0.13, 0.09)
                 let lightB = band(u, 0.78, 0.16, 0.10)
                 let signed = min(1, lightA + lightB) - shadow
-                let lum = 1 + 0.09 * signed
+                let amount: Float = insideCard(x, row) ? 0.118 : 0.180
+                let lum = 1 + amount * signed
                 let warm = max(0, signed)
                 let i = row * stride + x * 4
-                let r = Float(p[i]) * lum * (1 + 0.05 * warm)
-                let g = Float(p[i + 1]) * lum * (1 + 0.016 * warm)
-                let b = Float(p[i + 2]) * lum * (1 - 0.035 * warm)
+                let r = Float(p[i]) * lum * (1 + 0.045 * warm)
+                let g = Float(p[i + 1]) * lum * (1 + 0.014 * warm)
+                let b = Float(p[i + 2]) * lum * (1 - 0.030 * warm)
                 p[i] = UInt8(min(255, max(0, r)))
                 p[i + 1] = UInt8(min(255, max(0, g)))
                 p[i + 2] = UInt8(min(255, max(0, b)))

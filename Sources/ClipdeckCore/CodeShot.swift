@@ -275,7 +275,11 @@ public enum CodeShotRenderer {
             draw(number, x: x, y: rect.maxY - bar - 36 - CGFloat(i) * lineHeight, color: theme.muted, font: ctFont)
         } }
         ctx.restoreGState()
-        if options.backdrop == .rustStone { CanvasBackdrop.applyRustWindowLight(in: ctx) }
+        if options.backdrop == .rustStone {
+            let scale: CGFloat = 2
+            let card = CGRect(x: rect.minX * scale, y: (total.height - rect.maxY) * scale, width: rect.width * scale, height: rect.height * scale)
+            CanvasBackdrop.applyRustWindowLight(in: ctx, card: card, cardRadius: 12 * scale)
+        }
         return ctx.makeImage()
     }
 }

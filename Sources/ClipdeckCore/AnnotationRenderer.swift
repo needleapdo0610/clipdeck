@@ -135,7 +135,14 @@ public enum AnnotationRenderer {
                 drawText("\(number)", at: CGPoint(x: center.x-radius*0.4, y: center.y-radius*0.4), size: radius, color: AnnotationColor.white.cgColor, background: false, in: ctx)
             }
         }
-        if expanded && document.canvasFill == .rustStone { CanvasBackdrop.applyRustWindowLight(in: ctx) }
+        if expanded && document.canvasFill == .rustStone {
+            let framed = document.windowFrame
+            let barHeight = framed ? min(64, max(26, content.width * 0.032)) : 0
+            let outer = CGRect(x: content.minX, y: content.minY, width: content.width, height: content.height + barHeight)
+            let radius = min(22, max(8, min(content.width, content.height) * 0.012))
+            let card = CGRect(x: (outer.minX - canvas.minX) * sx, y: (canvas.maxY - outer.maxY) * sy, width: outer.width * sx, height: outer.height * sy)
+            CanvasBackdrop.applyRustWindowLight(in: ctx, card: content.isNull || content.isEmpty ? nil : card, cardRadius: radius * sx)
+        }
         guard var image = ctx.makeImage() else { return nil }
         let steps = document.rotationSteps
         if steps != 0 {
