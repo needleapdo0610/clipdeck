@@ -2,6 +2,7 @@ import AppKit
 import ClipdeckCore
 import Foundation
 import ImageIO
+import ApplicationServices
 
 public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var store: DatabaseStore!
@@ -150,11 +151,30 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         drawer.dismiss(animated: false)
         CodeShotWindowController.show(saveClip: { [weak self] data, title in self?.saveImage(data, title: title) }, editImage: { [weak self] image in self?.captureManager.openEditor(image: image, title: "Code Shot") })
     }
+    private func codeShotFromSelection() {
+        var focused: CFTypeRef?
+        var selected: CFTypeRef?
+        let system = AXUIElementCreateSystemWide()
+        var axText: String?
+        if AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+           let focused, CFGetTypeID(focused) == AXUIElementGetTypeID(),
+           AXUIElementCopyAttributeValue(focused as! AXUIElement, kAXSelectedTextAttribute as CFString, &selected) == .success {
+            axText = selected as? String
+        }
+        switch SelectionCapture.resolve(axText: axText, trusted: AXIsProcessTrusted(), pasteboard: SelectionClipboard(monitor: monitor)) {
+        case .text(let text):
+            drawer.dismiss(animated: false)
+            CodeShotWindowController.show(initialText: text, saveClip: { [weak self] data, title in self?.saveImage(data, title: title) }, editImage: { [weak self] image in self?.captureManager.openEditor(image: image, title: "Code Shot") })
+        case .needsAccessibility: FloatingToast.show("Clipdeck needs Accessibility access to read the selection. Enable it in System Settings > Privacy & Security > Accessibility.")
+        case .none: FloatingToast.show("No text selected")
+        }
+    }
     @objc private func captureRegion() { capture(2) }
     @objc private func captureWindow() { capture(3) }
     @objc private func captureScrolling() { capture(4) }
     @objc private func captureOCR() { capture(5) }
     private func capture(_ id: UInt32) {
+        if id == 6 { codeShotFromSelection(); return }
         // Keep an open drawer on screen so it is part of the frozen frame and can be captured.
         DispatchQueue.main.async { [weak self] in
             guard let manager = self?.captureManager else { return }
@@ -211,5 +231,36 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         center.addObserver(forName: Notification.Name("io.clipdeck.openSettings"), object: nil, queue: .main) { [weak self] _ in
             self?.openSettings()
         }
+    }
+}
+
+private struct SelectionClipboard: SelectionPasteboard {
+    let monitor: ClipboardMonitor
+    private var board: NSPasteboard { .general }
+    func snapshot() -> [[(NSPasteboard.PasteboardType, Data)]] {
+        (board.pasteboardItems ?? []).map { item in item.types.compactMap { type in item.data(forType: type).map { (type, $0) } } }
+    }
+    func copySelection() -> Bool {
+        let count = board.changeCount
+        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 8, keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: 8, keyDown: false) else { return false }
+        down.flags = .maskCommand; up.flags = .maskCommand
+        down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
+        let deadline = Date().addingTimeInterval(0.6)
+        while board.changeCount == count && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        guard board.changeCount != count else { return false }
+        monitor.discardCurrentChange()
+        return true
+    }
+    func copiedText() -> String? { board.string(forType: .string) }
+    func restore(_ snapshot: [[(NSPasteboard.PasteboardType, Data)]]) {
+        board.clearContents()
+        let items: [NSPasteboardItem] = snapshot.map { entry in
+            let item = NSPasteboardItem()
+            for (type, data) in entry { item.setData(data, forType: type) }
+            return item
+        }
+        if !items.isEmpty { board.writeObjects(items) }
+        monitor.discardCurrentChange()
     }
 }

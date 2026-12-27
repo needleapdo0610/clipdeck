@@ -40,10 +40,13 @@ public final class HotkeyManager {
     public func updateScreenshotHotkeys(_ config: ScreenshotSettings) {
         lastSettings = config
         guard !suspended else { return }
+        if let old = refs.removeValue(forKey: 6) { UnregisterEventHotKey(old) }
         for (id, shortcut) in [(UInt32(2), config.regionCapture), (3, config.windowCapture), (4, config.scrollingCapture), (5, config.ocrCapture)] {
             if let old = refs.removeValue(forKey: id) { UnregisterEventHotKey(old) }
             if shortcut.enabled { register(id: id, key: shortcut.keyCode, modifiers: shortcut.modifiers) }
         }
+        if CodeShotHotkey.conflicts(settings: config) { NSLog("Clipdeck Code Shot hotkey conflicts with another shortcut") }
+        else { register(id: 6, key: 46, modifiers: 768) }
     }
     public func unregister() { refs.values.forEach { UnregisterEventHotKey($0) }; refs.removeAll(); if let handler { RemoveEventHandler(handler); self.handler = nil } }
 }

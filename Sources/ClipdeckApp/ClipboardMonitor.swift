@@ -45,6 +45,15 @@ public final class ClipboardMonitor: @unchecked Sendable {
     }
 
 
+    // Consume a known pasteboard change immediately, without leaving suppression pending.
+    func discardCurrentChange() {
+        guard NSPasteboard.general.changeCount != lastChangeCount else { return }
+        suppressNextCapture()
+        poll(allowPaused: true)
+    }
+
+    func captureTextViewCopy() { poll(allowClipdeck: true) }
+
     static func gifData(on pb: NSPasteboard) -> Data? {
         let preferred = [
             NSPasteboard.PasteboardType("com.compuserve.gif"),
@@ -94,8 +103,8 @@ public final class ClipboardMonitor: @unchecked Sendable {
         return result
     }
 
-    private func poll() {
-        guard !isPaused else { return }
+    private func poll(allowClipdeck: Bool = false, allowPaused: Bool = false) {
+        guard !isPaused || allowPaused else { return }
         let pb = NSPasteboard.general
         let currentCount = pb.changeCount
         guard currentCount != lastChangeCount else { return }
@@ -112,7 +121,7 @@ public final class ClipboardMonitor: @unchecked Sendable {
         let sourceName = frontApp?.localizedName
         let settings = settingsProvider()
 
-        if sourceBundle == Bundle.main.bundleIdentifier {
+        if !allowClipdeck && sourceBundle == Bundle.main.bundleIdentifier {
             return
         }
 
