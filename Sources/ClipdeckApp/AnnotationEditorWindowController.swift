@@ -22,7 +22,22 @@ private final class EditorWindow: NSWindow {
 final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
     private var bases: [CGImage]
     var image: CGImage { bases[min(document.baseIndex, bases.count - 1)] }
-    var document: AnnotationDocument { didSet { renderedImage = AnnotationRenderer.render(baseImage: image, document: document); needsDisplay = true } }
+    var document: AnnotationDocument { didSet { rerender(); needsDisplay = true } }
+    var surroundings: CanvasSurroundings?
+    var solidFill: AnnotationColor = AnnotationColor(r: 0.18, g: 0.2, b: 0.25)
+    /// Extent shown while the crop tool is active, in base-image pixels.
+    var cropExtent: CGRect?
+    var cropDraft: CGRect?
+    private var cropHandle: CropHandle?
+    private var cropMoveAnchor: CGPoint?
+    private var cropMoveOrigin: CGRect?
+    private var cropNewAnchor: CGPoint?
+    private var displayCache: CGImage?
+    private var displayCacheKey = ""
+    private func rerender() {
+        renderedImage = AnnotationRenderer.render(baseImage: image, document: document, surroundings: surroundings, solidFill: solidFill)
+        displayCache = nil
+    }
     var showsCheckerboard = false
     var cutoutPreview: CGImage?
     var cutoutBox: CGRect?
@@ -45,7 +60,8 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
     override func resetCursorRects() { addCursorRect(bounds, cursor: isPanning ? (panDragging ? .closedHand : .openHand) : (tool == .select ? .arrow : .crosshair)) }
     override func cancelOperation(_ sender: Any?) { (window as? EditorWindow)?.escapeHandler?() }
     var color: AnnotationColor = .red { didSet { onColorChange?() } }
-    var stroke: CGFloat = 3
+    var stroke: CGFloat = AnnotationBrush.defaultStroke
+    var mosaicBlock: CGFloat = AnnotationBrush.defaultMosaicBlock
     var zoom: CGFloat? = nil { didSet { clampPan(); needsDisplay = true } }
     var selected: UUID?
     var crop: CGRect?
@@ -62,37 +78,55 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
         (window?.firstResponder as? NSTextView)?.copy(sender)
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    init(image: CGImage) { bases = [image]; document = AnnotationDocument(canvasSize: CGSize(width: image.width, height: image.height)); renderedImage = image; super.init(frame: .zero); wantsLayer = true; clipsToBounds = true }
+    init(image: CGImage, surroundings: CanvasSurroundings? = nil) { bases = [image]; self.surroundings = surroundings; document = AnnotationDocument(canvasSize: CGSize(width: image.width, height: image.height)); renderedImage = image; super.init(frame: .zero); wantsLayer = true; clipsToBounds = true }
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+    /// Pixel size of the image currently laid out (the crop extent preview while cropping).
+    private var layoutSize: CGSize {
+        if let cropExtent {
+            var w = cropExtent.width, h = cropExtent.height
+            if document.rotationSteps % 2 == 1 { swap(&w, &h) }
+            if document.backdrop.enabled { let pad = max(0, document.backdrop.padding) * 2; w += pad; h += pad }
+            return CGSize(width: max(1, w), height: max(1, h))
+        }
+        guard let renderedImage else { return CGSize(width: 1, height: 1) }
+        return CGSize(width: renderedImage.width, height: renderedImage.height)
+    }
+    private var previewSize: CGSize?
+    private var cropPreviewImage: CGImage?
     var displayScale: CGFloat {
-        guard let renderedImage, bounds.width > 0, bounds.height > 0 else { return 1 }
-        return zoom ?? min(bounds.width / CGFloat(renderedImage.width), bounds.height / CGFloat(renderedImage.height))
+        guard renderedImage != nil, bounds.width > 0, bounds.height > 0 else { return 1 }
+        let size = layoutSize
+        return zoom ?? min(bounds.width / size.width, bounds.height / size.height)
     }
     private var imageRect: CGRect {
-        guard let renderedImage else { return .zero }
-        let size = CGSize(width: renderedImage.width, height: renderedImage.height)
+        guard renderedImage != nil else { return .zero }
+        let size = layoutSize
         let scale = displayScale
         let offset = AnnotationPan.clamp(panOffset, imageSize: CGSize(width: size.width*scale, height: size.height*scale), viewSize: bounds.size)
         return CGRect(x: (bounds.width-size.width*scale)/2 + offset.x, y: (bounds.height-size.height*scale)/2 + offset.y, width: size.width*scale, height: size.height*scale)
     }
     override func layout() { super.layout(); clampPan() }
     private func clampPan() {
-        guard let renderedImage else { return }
-        panOffset = AnnotationPan.clamp(panOffset, imageSize: CGSize(width: CGFloat(renderedImage.width)*displayScale, height: CGFloat(renderedImage.height)*displayScale), viewSize: bounds.size)
+        guard renderedImage != nil else { return }
+        let size = layoutSize
+        panOffset = AnnotationPan.clamp(panOffset, imageSize: CGSize(width: size.width*displayScale, height: size.height*displayScale), viewSize: bounds.size)
     }
     // Rendered pixels use the same bottom-left origin as the document and AppKit.
     private func pixel(_ point: NSPoint) -> CGPoint {
         guard let renderedImage, imageRect.width > 0, imageRect.height > 0 else { return .zero }
         let rect = imageRect
-        return CGPoint(x: min(CGFloat(renderedImage.width), max(0, (point.x-rect.minX)*CGFloat(renderedImage.width)/rect.width)), y: min(CGFloat(renderedImage.height), max(0, (point.y-rect.minY)*CGFloat(renderedImage.height)/rect.height)))
+        let size = layoutSize
+        return CGPoint(x: min(size.width, max(0, (point.x-rect.minX)*size.width/rect.width)), y: min(size.height, max(0, (point.y-rect.minY)*size.height/rect.height)))
     }
     private func viewPoint(_ point: CGPoint) -> CGPoint {
-        guard let renderedImage else { return .zero }; let r = imageRect
-        return CGPoint(x: r.minX + point.x*r.width/CGFloat(renderedImage.width), y: r.minY + point.y*r.height/CGFloat(renderedImage.height))
+        guard renderedImage != nil else { return .zero }; let r = imageRect; let size = layoutSize
+        return CGPoint(x: r.minX + point.x*r.width/size.width, y: r.minY + point.y*r.height/size.height)
     }
     private var sourceRect: CGRect {
         let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-        return (document.cropRect?.standardized.intersection(bounds) ?? bounds).integral
+        if let cropExtent { return cropExtent.integral }
+        let canvas = (document.cropRect?.standardized ?? bounds).integral
+        return canvas.isEmpty ? bounds : canvas
     }
     private func documentPoint(_ point: CGPoint) -> CGPoint {
         let rect = sourceRect, padding = document.backdrop.enabled ? max(0, document.backdrop.padding) : 0
@@ -122,16 +156,23 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
     }
     override func draw(_ dirtyRect: NSRect) {
         NSColor(calibratedWhite: 0.12, alpha: 1).setFill(); bounds.fill()
-        if showsCheckerboard { drawCheckerboard(in: imageRect) }
-        var displayed = renderedImage
+        var previewDocument = document
         if let previewItem {
-            var preview = document; preview.updateAnnotation(previewItem)
-            displayed = AnnotationRenderer.render(baseImage: image, document: preview)
+            previewDocument.updateAnnotation(previewItem)
         } else if let a = activeItem() {
-            var preview = document; preview.addAnnotation(a)
-            displayed = AnnotationRenderer.render(baseImage: image, document: preview)
+            previewDocument.addAnnotation(a)
         }
-        if let displayed { NSImage(cgImage: displayed, size: NSSize(width: displayed.width, height: displayed.height)).draw(in: imageRect) }
+        if let cropExtent {
+            previewDocument.applyCrop(cropExtent)
+        }
+        let displayed = displayImage(for: previewDocument)
+        if document.canvasFill == .transparent || showsCheckerboard { drawCheckerboard(in: imageRect) }
+        if let displayed {
+            let context = NSGraphicsContext.current?.cgContext
+            context?.interpolationQuality = .high
+            context?.draw(displayed, in: imageRect)
+        }
+        if cropExtent != nil, let draft = cropDraft { drawCropOverlay(draft) }
         if tool == .select, let item = previewItem ?? document.annotations.first(where: { $0.id == selected }) {
             let handles = AnnotationGeometry.handles(of: item)
             let r = AnnotationGeometry.bounds(of: item)
@@ -146,10 +187,6 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
                 let handle = NSBezierPath(ovalIn: NSRect(x:p.x-4,y:p.y-4,width:8,height:8))
                 NSColor.white.setFill(); handle.fill(); EditorPalette.primary.setStroke(); handle.lineWidth = 1.5; handle.stroke()
             }
-        }
-        if let crop {
-            let a = viewPoint(crop.origin), b = viewPoint(CGPoint(x: crop.maxX, y: crop.maxY))
-            NSColor.systemYellow.setStroke(); let path = NSBezierPath(rect: NSRect(x: a.x, y: a.y, width: b.x-a.x, height: b.y-a.y)); path.lineWidth = 2; path.stroke()
         }
         if tool == .pixelate, let start, let current {
             let a = viewPoint(documentToRendered(start)), b = viewPoint(documentToRendered(current))
@@ -175,6 +212,44 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
             let inner = NSBezierPath(ovalIn: circle.insetBy(dx: -1, dy: -1)); inner.lineWidth = 1; inner.stroke()
         }
     }
+    private func displayImage(for previewDocument: AnnotationDocument) -> CGImage? {
+        let backing = window?.backingScaleFactor ?? 2
+        let size = layoutSize
+        let needed = displayScale * backing
+        let area = max(1, size.width * size.height)
+        let cap = sqrt(20_000_000 / area)
+        let pixelScale = min(max(1, needed), max(1, cap), 8)
+        let key = "\(pixelScale)|\(previewDocument.annotations.count)|\(previewDocument.canvasRect)|\(previewDocument.canvasFill)|\(previewDocument.rotationSteps)|\(previewItem?.id.uuidString ?? "")|\(activeItem() != nil)|\(cropExtent != nil)|\(image.width)"
+        if let displayCache, displayCacheKey == key, previewItem == nil, activeItem() == nil { return displayCache }
+        let image = AnnotationRenderer.render(baseImage: self.image, document: previewDocument, pixelScale: pixelScale, surroundings: surroundings, solidFill: solidFill)
+        if previewItem == nil && activeItem() == nil { displayCache = image; displayCacheKey = key }
+        return image
+    }
+
+    private func drawCropOverlay(_ draft: CGRect) {
+        let a = viewPoint(documentToRendered(draft.origin)), b = viewPoint(documentToRendered(CGPoint(x: draft.maxX, y: draft.maxY)))
+        let rect = NSRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+        NSColor.black.withAlphaComponent(0.45).setFill()
+        let dim = NSBezierPath(rect: imageRect)
+        dim.appendRect(rect)
+        dim.windingRule = .evenOdd
+        dim.fill()
+        NSColor.white.setStroke()
+        let border = NSBezierPath(rect: rect); border.lineWidth = 1.5; border.stroke()
+        for handle in CropHandle.allCases {
+            let p = viewPoint(documentToRendered(handle.position(in: draft)))
+            let box = NSRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10)
+            NSColor.white.setFill(); NSBezierPath(roundedRect: box, xRadius: 2, yRadius: 2).fill()
+            EditorPalette.primary.setStroke(); let edge = NSBezierPath(roundedRect: box, xRadius: 2, yRadius: 2); edge.lineWidth = 1.5; edge.stroke()
+        }
+        let label = "\(Int(draft.width.rounded())) × \(Int(draft.height.rounded())) px"
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.white]
+        let textSize = (label as NSString).size(withAttributes: attrs)
+        let pill = NSRect(x: rect.midX - textSize.width / 2 - 8, y: min(rect.maxY + 8, bounds.maxY - textSize.height - 10), width: textSize.width + 16, height: textSize.height + 6)
+        NSColor.black.withAlphaComponent(0.72).setFill(); NSBezierPath(roundedRect: pill, xRadius: 6, yRadius: 6).fill()
+        (label as NSString).draw(at: NSPoint(x: pill.minX + 8, y: pill.minY + 3), withAttributes: attrs)
+    }
+
     private func drawCheckerboard(in rect: CGRect) {
         let cell: CGFloat = 8
         NSGraphicsContext.saveGraphicsState()
@@ -211,9 +286,92 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
         default: return CGPoint(x: x+padding, y: y+padding)
         }
     }
+    // MARK: Crop and canvas expansion
+
+    var isCropping: Bool { cropExtent != nil }
+
+    func beginCrop() {
+        let base = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        var extent = base.union(document.canvasRect)
+        if let surroundings { extent = extent.union(surroundings.boundsInBase) }
+        let margin = max(48, min(document.canvasRect.width, document.canvasRect.height) * 0.12)
+        cropExtent = extent.insetBy(dx: -margin, dy: -margin).integral
+        cropDraft = document.canvasRect
+        panOffset = .zero
+        needsDisplay = true
+    }
+
+    func cancelCrop() {
+        cropExtent = nil; cropDraft = nil; cropHandle = nil; cropMoveAnchor = nil; cropNewAnchor = nil
+        needsDisplay = true
+    }
+
+    /// Applies the draft crop. Returns true if a crop session was active.
+    @discardableResult func applyCropDraft() -> Bool {
+        guard cropExtent != nil else { return false }
+        if let draft = cropDraft?.standardized.integral, draft.width >= 2, draft.height >= 2 {
+            let base = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+            document.setCropRect(draft == base ? nil : draft)
+        }
+        cancelCrop()
+        onChange?()
+        return true
+    }
+
+    private func cropMouseDown(_ location: CGPoint, clickCount: Int) {
+        if cropExtent == nil { beginCrop() }
+        guard var draft = cropDraft else { return }
+        if clickCount == 2 {
+            let p = documentPoint(pixel(location))
+            if draft.contains(p) { applyCropDraft() }
+            return
+        }
+        let tolerance = 10 / max(displayScale, 0.05)
+        let p = documentPoint(pixel(location))
+        if let handle = CropHandle.allCases.min(by: { hypot(p.x - $0.position(in: draft).x, p.y - $0.position(in: draft).y) < hypot(p.x - $1.position(in: draft).x, p.y - $1.position(in: draft).y) }),
+           hypot(p.x - handle.position(in: draft).x, p.y - handle.position(in: draft).y) <= tolerance {
+            cropHandle = handle
+        } else if draft.insetBy(dx: -tolerance, dy: -tolerance).contains(p) && (abs(p.x - draft.minX) <= tolerance || abs(p.x - draft.maxX) <= tolerance || abs(p.y - draft.minY) <= tolerance || abs(p.y - draft.maxY) <= tolerance) {
+            // Dragging an edge moves that edge.
+            if abs(p.x - draft.minX) <= tolerance { cropHandle = .left }
+            else if abs(p.x - draft.maxX) <= tolerance { cropHandle = .right }
+            else if abs(p.y - draft.minY) <= tolerance { cropHandle = .bottom }
+            else { cropHandle = .top }
+        } else if draft.contains(p) {
+            cropMoveAnchor = p; cropMoveOrigin = draft
+        } else {
+            cropNewAnchor = p
+            draft = CGRect(origin: p, size: .zero)
+            cropDraft = draft
+        }
+        needsDisplay = true
+    }
+
+    private func cropMouseDragged(_ location: CGPoint) {
+        let p = documentPoint(pixel(location))
+        if let handle = cropHandle, let draft = cropDraft {
+            cropDraft = CanvasExpansion.resize(draft, handle: handle, to: p)
+        } else if let anchor = cropMoveAnchor, let origin = cropMoveOrigin, let extent = cropExtent {
+            var moved = origin.offsetBy(dx: p.x - anchor.x, dy: p.y - anchor.y)
+            moved.origin.x = min(max(moved.origin.x, extent.minX), extent.maxX - moved.width)
+            moved.origin.y = min(max(moved.origin.y, extent.minY), extent.maxY - moved.height)
+            cropDraft = moved
+        } else if let anchor = cropNewAnchor {
+            cropDraft = CGRect(x: anchor.x, y: anchor.y, width: p.x - anchor.x, height: p.y - anchor.y).standardized
+        }
+        needsDisplay = true
+    }
+
+    override func magnify(with event: NSEvent) {
+        let next = displayScale * (1 + event.magnification)
+        zoom = min(8, max(0.05, next))
+        onChange?()
+    }
+
     func replaceBase(with image: CGImage) {
         bases.append(image)
         showsCheckerboard = true
+        surroundings = nil
         document.replaceBase(index: bases.count - 1, canvasSize: CGSize(width: image.width, height: image.height))
         clearCutoutPreview()
     }
@@ -230,10 +388,10 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
         case .pen: kind = .pen(points: points)
         case .highlighter: kind = .highlighter(points: points)
         case .spotlight: kind = .spotlight(rect: rect)
-        case .pixelate: kind = .pixelate(rect: rect, scale: 12)
+        case .pixelate: kind = .pixelate(rect: rect, scale: mosaicBlock)
         case .blur: kind = .blur(rect: rect, radius: 10)
         case .erase: kind = .eraserStroke(points: points, fillColor: eraseColor)
-        case .mosaicBrush: kind = .mosaicBrush(points: points, scale: 14)
+        case .mosaicBrush: kind = .mosaicBrush(points: points, scale: mosaicBlock)
         case .ruler: kind = .ruler(start: start, end: current)
         default: return nil
         }
@@ -251,6 +409,7 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
         window?.makeFirstResponder(self)
         let location = convert(event.locationInWindow, from: nil)
         if isPanning { dragStartView = location; panStartOffset = panOffset; panDragging = true; window?.invalidateCursorRects(for: self); NSCursor.closedHand.set(); return }
+        if tool == .crop { cropMouseDown(location, clickCount: event.clickCount); return }
         guard imageRect.contains(location) else { if tool == .select { selected = nil; needsDisplay = true }; return }
         let renderedPoint = pixel(location)
         let p = tool == .crop ? renderedPoint : documentPoint(renderedPoint)
@@ -328,6 +487,7 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
         if panDragging, let start = dragStartView {
             panOffset = CGPoint(x: panStartOffset.x+location.x-start.x, y: panStartOffset.y+location.y-start.y); clampPan(); needsDisplay = true; return
         }
+        if tool == .crop, cropExtent != nil { cropMouseDragged(location); return }
         if let item = originalItem, let startView = dragStartView {
             let p = documentPoint(pixel(location)), initial = documentPoint(pixel(startView))
             previewItem = dragHandle.map { AnnotationGeometry.resized(item, handle: $0, to: p) } ?? AnnotationGeometry.translated(item, by: CGPoint(x:p.x-initial.x,y:p.y-initial.y))
@@ -351,6 +511,7 @@ final class AnnotationCanvasView: NSView, NSTextFieldDelegate {
     }
     override func mouseUp(with event: NSEvent) {
         if panDragging { panDragging = false; dragStartView = nil; window?.invalidateCursorRects(for: self); NSCursor.openHand.set(); return }
+        if tool == .crop, cropExtent != nil { cropHandle = nil; cropMoveAnchor = nil; cropMoveOrigin = nil; cropNewAnchor = nil; needsDisplay = true; return }
         if let item = previewItem { document.updateAnnotation(item) }
         if originalItem != nil { originalItem = nil; previewItem = nil; dragHandle = nil; dragStartView = nil; needsDisplay = true; onChange?(); return }
         // Ignore accidental clicks so they never leave a stray arrowhead or 1px box.
@@ -513,8 +674,68 @@ final class ColorSwatchButton: NSButton {
 }
 
 /// Stroke width option drawn as a dot whose size matches the stroke.
+/// Background style swatch showing a live thumbnail rendered from the current screenshot.
+final class FillSwatchButton: NSButton {
+    var style: CanvasFillStyle = .frosted { didSet { needsDisplay = true } }
+    var thumbnail: CGImage? { didSet { needsDisplay = true } }
+    var isSelectedStyle = false { didSet { needsDisplay = true } }
+    private var hovered = false { didSet { needsDisplay = true } }
+    private var tracking: NSTrackingArea?
+    init(target: AnyObject?, action: Selector?) {
+        super.init(frame: .zero)
+        self.target = target; self.action = action
+        isBordered = false; title = ""; setButtonType(.momentaryChange); focusRingType = .none
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: 38).isActive = true
+        heightAnchor.constraint(equalToConstant: 26).isActive = true
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+    override var focusRingType: NSFocusRingType { get { .none } set {} }
+    override var acceptsFirstResponder: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area); tracking = area
+    }
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+    override func draw(_ dirtyRect: NSRect) {
+        let box = bounds.insetBy(dx: 3, dy: 3)
+        let path = NSBezierPath(roundedRect: box, xRadius: 5, yRadius: 5)
+        NSGraphicsContext.saveGraphicsState()
+        path.addClip()
+        if style == .transparent {
+            var y = box.minY, row = 0
+            while y < box.maxY {
+                var x = box.minX, col = 0
+                while x < box.maxX {
+                    ((row + col) % 2 == 0 ? NSColor(calibratedWhite: 0.82, alpha: 1) : NSColor(calibratedWhite: 0.6, alpha: 1)).setFill()
+                    NSRect(x: x, y: y, width: 4, height: 4).fill()
+                    x += 4; col += 1
+                }
+                y += 4; row += 1
+            }
+        }
+        if let thumbnail {
+            NSGraphicsContext.current?.cgContext.interpolationQuality = .high
+            NSGraphicsContext.current?.cgContext.draw(thumbnail, in: box)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        if isSelectedStyle {
+            EditorPalette.primary.setStroke()
+            let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7); ring.lineWidth = 2; ring.stroke()
+        } else if hovered {
+            NSColor.white.withAlphaComponent(0.5).setStroke()
+            let ring = NSBezierPath(roundedRect: box.insetBy(dx: -1, dy: -1), xRadius: 6, yRadius: 6); ring.lineWidth = 1; ring.stroke()
+        }
+    }
+}
+
 final class StrokeDotButton: NSButton {
     var dotDiameter: CGFloat = 4
+    var mosaicStyle = false
     var isSelectedDot = false { didSet { needsDisplay = true } }
     private var hovered = false { didSet { needsDisplay = true } }
     private var tracking: NSTrackingArea?
@@ -542,8 +763,21 @@ final class StrokeDotButton: NSButton {
         let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6)
         if isSelectedDot { EditorPalette.accent.setFill(); pill.fill() }
         else if hovered { NSColor.white.withAlphaComponent(0.10).setFill(); pill.fill() }
-        (isSelectedDot ? NSColor.white : EditorPalette.text.withAlphaComponent(0.8)).setFill()
-        NSBezierPath(ovalIn: NSRect(x: bounds.midX - dotDiameter / 2, y: bounds.midY - dotDiameter / 2, width: dotDiameter, height: dotDiameter)).fill()
+        let color = isSelectedDot ? NSColor.white : EditorPalette.text.withAlphaComponent(0.8)
+        if mosaicStyle {
+            // Small grid glyph whose cells grow with the block size.
+            let side = dotDiameter + 4
+            let box = NSRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
+            let cells = max(2, Int((18 - dotDiameter) / 3))
+            let cell = side / CGFloat(cells)
+            for row in 0..<cells { for col in 0..<cells where (row + col) % 2 == 0 {
+                color.setFill()
+                NSRect(x: box.minX + CGFloat(col) * cell, y: box.minY + CGFloat(row) * cell, width: cell - 0.6, height: cell - 0.6).fill()
+            } }
+        } else {
+            color.setFill()
+            NSBezierPath(ovalIn: NSRect(x: bounds.midX - dotDiameter / 2, y: bounds.midY - dotDiameter / 2, width: dotDiameter, height: dotDiameter)).fill()
+        }
     }
 }
 
@@ -586,11 +820,17 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         [.arrow, .rectangle, .pen, .text],
         [.erase, .pixelate, .mosaicBrush],
         [.cutout],
+        [.crop],
     ]
-    private static let strokeWidths: [CGFloat] = [1, 3, 7]
+    private static let strokeWidths: [CGFloat] = AnnotationBrush.strokePresets
+    private static let mosaicBlocks: [CGFloat] = AnnotationBrush.mosaicPresets
     private var toolButtons: [AnnotationTool: EditorBarButton] = [:]
     private var colorButtons: [ColorSwatchButton] = []
     private var strokeButtons: [StrokeDotButton] = []
+    private var mosaicButtons: [StrokeDotButton] = []
+    private var mosaicDivider: NSView!
+    private var fillButtons: [FillSwatchButton] = []
+    private var fillDivider: NSView!
     private var undoButton: EditorBarButton!
     private var redoButton: EditorBarButton!
     private let hintLabel = makeLabel(12, color: EditorPalette.text.withAlphaComponent(0.78))
@@ -609,12 +849,14 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
     private var ocrRequestID = 0
     private var ocrHasText = false
     private var ocrPanelVisible: Bool { ocrPanel.map { !$0.isHidden } ?? false }
-    public static func show(image: CGImage, title: String? = nil, settings: @escaping () -> ScreenshotSettings, onCommitClip: @escaping (Data, String) -> Void, onOCRText: @escaping (String) -> Void) {
-        let controller = AnnotationEditorWindowController(image: image, title: title, settings: settings, onCommitClip: onCommitClip, onOCRText: onOCRText)
+    public static func show(image: CGImage, title: String? = nil, surroundings: CanvasSurroundings? = nil, settings: @escaping () -> ScreenshotSettings, onCommitClip: @escaping (Data, String) -> Void, onOCRText: @escaping (String) -> Void) {
+        let controller = AnnotationEditorWindowController(image: image, title: title, surroundings: surroundings, settings: settings, onCommitClip: onCommitClip, onOCRText: onOCRText)
         open.append(controller); controller.showWindow(nil); NSApp.activate(ignoringOtherApps: true); controller.window?.makeKeyAndOrderFront(nil); controller.window?.makeFirstResponder(controller.canvas)
     }
-    private init(image: CGImage, title: String?, settings: @escaping () -> ScreenshotSettings, onCommitClip: @escaping (Data, String) -> Void, onOCRText: @escaping (String) -> Void) {
-        canvas = AnnotationCanvasView(image: image); self.settings = settings; self.onCommitClip = onCommitClip; self.onOCRText = onOCRText
+    private let surroundings: CanvasSurroundings?
+    private init(image: CGImage, title: String?, surroundings: CanvasSurroundings? = nil, settings: @escaping () -> ScreenshotSettings, onCommitClip: @escaping (Data, String) -> Void, onOCRText: @escaping (String) -> Void) {
+        self.surroundings = surroundings
+        canvas = AnnotationCanvasView(image: image, surroundings: surroundings); self.settings = settings; self.onCommitClip = onCommitClip; self.onOCRText = onOCRText
         let window = EditorWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 750), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         window.title = title ?? "Annotate Screenshot"; window.level = .floating; window.appearance = NSAppearance(named: .darkAqua); window.center()
         window.contentMinSize = NSSize(width: 900, height: 420)
@@ -666,10 +908,28 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
             button.tag = index; button.toolTip = color.hexString; row2.addArrangedSubview(button); colorButtons.append(button)
         }
         row2.addArrangedSubview(makeDivider(height: 16)); row2.setCustomSpacing(10, after: colorButtons.last!); row2.setCustomSpacing(10, after: row2.arrangedSubviews.last!)
-        for (index, diameter) in [CGFloat(4), 7, 11].enumerated() {
+        for (index, diameter) in [CGFloat(3), 5, 7, 9, 12].enumerated() {
             let button = StrokeDotButton(diameter: diameter, target: self, action: #selector(strokeChanged(_:)))
-            button.tag = index; button.toolTip = ["Thin stroke", "Medium stroke", "Thick stroke"][index]
+            button.tag = index
+            button.toolTip = "Stroke width \(Int(Self.strokeWidths[index])) px"
             row2.addArrangedSubview(button); strokeButtons.append(button)
+        }
+        mosaicDivider = makeDivider(height: 16)
+        row2.addArrangedSubview(mosaicDivider); row2.setCustomSpacing(10, after: strokeButtons.last!); row2.setCustomSpacing(10, after: mosaicDivider)
+        for (index, diameter) in [CGFloat(3), 5, 7, 9, 12].enumerated() {
+            let button = StrokeDotButton(diameter: diameter, target: self, action: #selector(mosaicChanged(_:)))
+            button.tag = index; button.mosaicStyle = true
+            button.toolTip = "Mosaic block \(Int(Self.mosaicBlocks[index])) px"
+            row2.addArrangedSubview(button); mosaicButtons.append(button)
+        }
+        fillDivider = makeDivider(height: 16)
+        row2.addArrangedSubview(fillDivider); row2.setCustomSpacing(10, after: mosaicButtons.last!); row2.setCustomSpacing(10, after: fillDivider)
+        for style in CanvasFillStyle.allCases {
+            let button = FillSwatchButton(target: self, action: #selector(fillChanged(_:)))
+            button.tag = CanvasFillStyle.allCases.firstIndex(of: style) ?? 0
+            button.style = style
+            button.toolTip = "Background for extended canvas: \(style.title)"
+            row2.addArrangedSubview(button); fillButtons.append(button)
         }
 
 
@@ -679,7 +939,7 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         let bottomBar = BarBackgroundView(color: EditorPalette.footer)
         let minus = EditorBarButton(style: .icon, symbol: "minus", target: self, action: #selector(zoomOut)); minus.toolTip = "Zoom out (⌘−)"
         let plus = EditorBarButton(style: .icon, symbol: "plus", target: self, action: #selector(zoomIn)); plus.toolTip = "Zoom in (⌘+)"
-        let fit = EditorBarButton(style: .labeled, title: "Fit", target: self, action: #selector(zoomFit)); fit.toolTip = "Fit image to window (⌘1)"
+        let fit = EditorBarButton(style: .labeled, title: "Fit", target: self, action: #selector(zoomFit)); fit.toolTip = "Fit image to window (⌘0)"
         zoomLabel.alignment = .right
         let status = makeRow(spacing: 2)
         for view in [sizeLabel, minus, zoomLabel, plus, fit] as [NSView] { status.addArrangedSubview(view) }
@@ -712,6 +972,10 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         canvas.onChange = { [weak self] in self?.refreshChrome() }
         canvas.onCutoutRequest = { [weak self] rect, click in self?.runCutout(selection: rect, click: click) }
         installCutoutPill()
+        let defaults = UserDefaults.standard
+        if let saved = defaults.object(forKey: "editorStrokeWidth") as? Double, Self.strokeWidths.contains(CGFloat(saved)) { canvas.stroke = CGFloat(saved) }
+        if let saved = defaults.object(forKey: "editorMosaicBlock") as? Double, Self.mosaicBlocks.contains(CGFloat(saved)) { canvas.mosaicBlock = CGFloat(saved) }
+        if let raw = defaults.string(forKey: "editorCanvasFill"), let style = CanvasFillStyle(rawValue: raw) { canvas.document.setCanvasFill(style) }
         refreshChrome()
     }
 
@@ -724,6 +988,19 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         for (tool, button) in toolButtons { button.isActive = tool == canvas.tool }
         for (index, button) in colorButtons.enumerated() { button.isSelectedSwatch = AnnotationColor.palette[index] == canvas.color }
         for (index, button) in strokeButtons.enumerated() { button.isSelectedDot = Self.strokeWidths[index] == canvas.stroke }
+        let mosaicActive = canvas.tool == .pixelate || canvas.tool == .mosaicBrush || selectedIsMosaic
+        mosaicDivider.isHidden = !mosaicActive
+        for (index, button) in mosaicButtons.enumerated() {
+            button.isHidden = !mosaicActive
+            button.isSelectedDot = Self.mosaicBlocks[index] == currentMosaicBlock
+        }
+        let fillActive = canvas.isCropping || CanvasExpansion.extendsOutside(canvas.document.canvasRect, covered: CGRect(x: 0, y: 0, width: canvas.image.width, height: canvas.image.height))
+        fillDivider.isHidden = !fillActive
+        if fillActive { updateFillThumbnails() }
+        for (index, button) in fillButtons.enumerated() {
+            button.isHidden = !fillActive
+            button.isSelectedStyle = CanvasFillStyle.allCases[index] == canvas.document.canvasFill
+        }
         undoButton.isEnabled = canvas.document.canUndo
         redoButton.isEnabled = canvas.document.canRedo
         showHint(for: nil); updateCutoutBanner()
@@ -731,14 +1008,66 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         zoomLabel.stringValue = "\(Int((canvas.displayScale * 100).rounded()))%"
     }
 
-    private func setTool(_ tool: AnnotationTool) { canvas.tool = tool; refreshChrome() }
+    private var selectedIsMosaic: Bool {
+        guard let id = canvas.selected, let item = canvas.document.annotations.first(where: { $0.id == id }) else { return false }
+        switch item.kind { case .pixelate, .mosaicBrush: return true; default: return false }
+    }
+    private var currentMosaicBlock: CGFloat {
+        if let id = canvas.selected, let item = canvas.document.annotations.first(where: { $0.id == id }) {
+            switch item.kind { case let .pixelate(_, scale), let .mosaicBrush(_, scale): return scale; default: break }
+        }
+        return canvas.mosaicBlock
+    }
+    private var fillThumbnailKey = ""
+    private func updateFillThumbnails() {
+        let key = "\(canvas.image.width)x\(canvas.image.height)|\(canvas.solidFill)|\(canvas.color)"
+        guard key != fillThumbnailKey else { return }
+        fillThumbnailKey = key
+        let w = CGFloat(canvas.image.width), h = CGFloat(canvas.image.height)
+        for button in fillButtons {
+            var doc = AnnotationDocument(canvasSize: CGSize(width: w, height: h))
+            doc.applyCrop(CGRect(x: -w * 0.22, y: -h * 0.22, width: w * 1.44, height: h * 1.44))
+            doc.setCanvasFill(button.style)
+            let scale = 96 / max(w * 1.44, 1)
+            button.thumbnail = AnnotationRenderer.render(baseImage: canvas.image, document: doc, pixelScale: min(1, scale), solidFill: canvas.color)
+        }
+    }
+
+    private func setTool(_ tool: AnnotationTool) {
+        if canvas.isCropping && tool != .crop { canvas.cancelCrop() }
+        canvas.tool = tool
+        if tool == .crop { canvas.beginCrop() }
+        refreshChrome()
+    }
     @objc private func selectTool(_ sender: NSButton) { setTool(AnnotationTool.allCases[sender.tag]) }
     @objc private func selectColor(_ sender: NSButton) {
         canvas.color = AnnotationColor.palette[sender.tag]
         if let id = canvas.selected, var item = canvas.document.annotations.first(where: { $0.id == id }) { item.color = canvas.color; canvas.document.updateAnnotation(item); refreshChrome() }
     }
+    @objc private func mosaicChanged(_ sender: NSButton) {
+        let block = Self.mosaicBlocks[sender.tag]
+        canvas.mosaicBlock = block
+        UserDefaults.standard.set(Double(block), forKey: "editorMosaicBlock")
+        if let id = canvas.selected, var item = canvas.document.annotations.first(where: { $0.id == id }) {
+            switch item.kind {
+            case let .pixelate(rect, _): item.kind = .pixelate(rect: rect, scale: block); canvas.document.updateAnnotation(item)
+            case let .mosaicBrush(points, _): item.kind = .mosaicBrush(points: points, scale: block); canvas.document.updateAnnotation(item)
+            default: break
+            }
+        }
+        refreshChrome()
+    }
+    @objc private func fillChanged(_ sender: NSButton) {
+        let style = CanvasFillStyle.allCases[sender.tag]
+        canvas.solidFill = canvas.color
+        canvas.document.setCanvasFill(style)
+        UserDefaults.standard.set(style.rawValue, forKey: "editorCanvasFill")
+        canvas.needsDisplay = true
+        refreshChrome()
+    }
     @objc private func strokeChanged(_ sender: NSButton) {
         canvas.stroke = Self.strokeWidths[sender.tag]
+        UserDefaults.standard.set(Double(canvas.stroke), forKey: "editorStrokeWidth")
         if let id = canvas.selected, var item = canvas.document.annotations.first(where: { $0.id == id }) {
             switch item.kind {
             case let .text(origin, text, _, background): item.kind = .text(origin: origin, text: text, fontSize: AnnotationBrush.textSize(forStroke: canvas.stroke), hasBackground: background)
@@ -987,6 +1316,7 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         panel.beginSheetModal(for: window!) { response in if response == .OK, let url = panel.url { do { try data.write(to: url); FloatingToast.show("Saved \(url.lastPathComponent)") } catch { FloatingToast.show("Could not save image") } } }
     }
     private func escape() {
+        if canvas.isCropping && !canvas.isEditingText { canvas.cancelCrop(); setTool(.select); return }
         switch EditorEscapeCommand.action(isEditingText: canvas.isEditingText, hasCutout: pendingCutout != nil, ocrPreviewVisible: ocrPanelVisible) {
         case .cancelText: canvas.commitText(cancel: true); window?.makeFirstResponder(canvas)
         case .cancelCutout: cancelCutout()
@@ -1009,10 +1339,10 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         if event.keyCode == 49 && !command && canvas.tool != .text { if !event.isARepeat { canvas.temporaryPan = true }; return true }
         defer { refreshChrome() }
         if command {
-            switch key { case "z": if event.modifierFlags.contains(.shift) { redo() } else { undo() }; case "e": ocr(); case "s": saveImage(); case "+", "=": canvas.zoom = (canvas.zoom ?? 1)*1.25; case "-": canvas.zoom = (canvas.zoom ?? 1)/1.25; case "0": canvas.zoom = 1; case "1": canvas.zoom = nil; default: return false }; return true
+            switch key { case "z": if event.modifierFlags.contains(.shift) { redo() } else { undo() }; case "e": ocr(); case "s": saveImage(); case "+", "=": canvas.zoom = min(8, canvas.displayScale * 1.25); case "-": canvas.zoom = max(0.05, canvas.displayScale / 1.25); case "0": canvas.zoom = nil; case "1": canvas.zoom = 1; default: return false }; return true
         }
         if event.keyCode == 36, pendingCutout != nil { extractCutout(); return true }
-        if event.keyCode == 36, let crop = canvas.crop, !crop.isEmpty { canvas.applySelectedCrop(); return true }
+        if event.keyCode == 36, canvas.isCropping { canvas.applyCropDraft(); setTool(.select); return true }
         if event.keyCode == 51 || event.keyCode == 117 { if let selected = canvas.selected { canvas.document.removeAnnotation(selected); canvas.selected = nil; canvas.needsDisplay = true }; return true }
         if event.keyCode == 48 { canvas.sampleMouse(); return true }
         let shortcuts: [String: AnnotationTool] = ["g": .mosaicBrush, "k": .cutout, "v": .select, "a": .arrow, "l": .line, "r": .rectangle, "o": .ellipse, "p": .pen, "h": .pan, "s": .spotlight, "m": .pixelate, "b": .blur, "x": .erase, "t": .text, "n": .counter, "1": .counter, "c": .crop, "u": .ruler, "i": .eyedropper]

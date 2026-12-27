@@ -10,10 +10,48 @@ public enum AnnotationRenderer {
         guard width > 0, height > 0 else { return nil }
         return CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     }
-    public static func render(baseImage: CGImage, document: AnnotationDocument) -> CGImage? {
+    /// `pixelScale` renders at a multiple of image pixels, so on-screen previews stay sharp when zoomed.
+    public static func render(baseImage: CGImage, document: AnnotationDocument, pixelScale: CGFloat = 1, surroundings: CanvasSurroundings? = nil, solidFill: AnnotationColor = AnnotationColor(r: 0.18, g: 0.2, b: 0.25)) -> CGImage? {
         let w = baseImage.width, h = baseImage.height
-        guard let ctx = context(w, h) else { return nil }
-        ctx.draw(baseImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let baseBounds = CGRect(x: 0, y: 0, width: w, height: h)
+        let canvas = document.canvasRect.integral
+        guard canvas.width >= 1, canvas.height >= 1 else { return nil }
+        let scale = max(0.05, pixelScale)
+        let outW = max(1, Int((canvas.width * scale).rounded())), outH = max(1, Int((canvas.height * scale).rounded()))
+        guard let ctx = context(outW, outH) else { return nil }
+        let sx = CGFloat(outW) / canvas.width, sy = CGFloat(outH) / canvas.height
+        ctx.scaleBy(x: sx, y: sy)
+        ctx.translateBy(x: -canvas.minX, y: -canvas.minY)
+        ctx.interpolationQuality = .high
+        ctx.setShouldAntialias(true)
+        let expanded = CanvasExpansion.extendsOutside(canvas, covered: baseBounds)
+        let covered = surroundings?.boundsInBase ?? baseBounds
+        let blankExtension = expanded && CanvasExpansion.extendsOutside(canvas, covered: covered)
+        if expanded {
+            CanvasBackdrop.draw(document.canvasFill, base: baseImage, canvas: canvas, solid: solidFill, pixelScale: scale, in: ctx)
+            if let surroundings {
+                ctx.saveGState(); ctx.clip(to: canvas)
+                ctx.draw(surroundings.image, in: surroundings.boundsInBase)
+                ctx.restoreGState()
+            }
+            ctx.saveGState()
+            if blankExtension {
+                let radius = min(18, max(6, min(baseBounds.width, baseBounds.height) * 0.012))
+                let frame = CGPath(roundedRect: baseBounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
+                ctx.saveGState()
+                ctx.setShadow(offset: CGSize(width: 0, height: -6), blur: 28, color: CGColor(gray: 0, alpha: 0.38))
+                ctx.addPath(frame); ctx.setFillColor(CGColor(gray: 0, alpha: 1)); ctx.fillPath()
+                ctx.restoreGState()
+                ctx.addPath(frame); ctx.clip()
+            }
+            ctx.draw(baseImage, in: baseBounds)
+            ctx.restoreGState()
+        } else {
+            ctx.draw(baseImage, in: baseBounds)
+        }
+        func bitmapRect(_ rect: CGRect) -> CGRect {
+            CGRect(x: (rect.minX - canvas.minX) * sx, y: (rect.minY - canvas.minY) * sy, width: rect.width * sx, height: rect.height * sy)
+        }
         let ciContext = CIContext(options: nil)
         var spotlightRendered = false
         for item in document.annotations {
@@ -24,10 +62,11 @@ public enum AnnotationRenderer {
                 guard let current = ctx.makeImage() else { continue }
                 let input = CIImage(cgImage: current)
                 let filter: CIFilter?
-                if case .pixelate = item.kind { filter = CIFilter(name: "CIPixellate", parameters: [kCIInputImageKey: input, kCIInputScaleKey: max(1, scale)]) }
-                else { filter = CIFilter(name: "CIGaussianBlur", parameters: [kCIInputImageKey: input.clampedToExtent(), kCIInputRadiusKey: max(0, scale)]) }
-                let area = rect.standardized.intersection(CGRect(x: 0, y: 0, width: w, height: h)).integral
-                if !area.isNull, !area.isEmpty, let output = filter?.outputImage, let image = ciContext.createCGImage(output, from: area) { ctx.draw(image, in: area) }
+                if case .pixelate = item.kind { filter = CIFilter(name: "CIPixellate", parameters: [kCIInputImageKey: input, kCIInputScaleKey: max(1, scale * sx)]) }
+                else { filter = CIFilter(name: "CIGaussianBlur", parameters: [kCIInputImageKey: input.clampedToExtent(), kCIInputRadiusKey: max(0, scale * sx)]) }
+                let area = rect.standardized.intersection(canvas).integral
+                let pixels = bitmapRect(area).integral
+                if !area.isNull, !area.isEmpty, let output = filter?.outputImage, let image = ciContext.createCGImage(output, from: pixels) { ctx.draw(image, in: area) }
             case let .erase(rect, color): ctx.setFillColor(color.cgColor); ctx.fill(rect.standardized)
             case let .eraserStroke(points, color):
                 guard let first = points.first else { continue }
@@ -44,8 +83,8 @@ public enum AnnotationRenderer {
                 guard let first = points.first, let current = ctx.makeImage() else { continue }
                 let input = CIImage(cgImage: current)
                 let filter = CIFilter(name: "CIPixellate", parameters: [kCIInputImageKey: input, kCIInputScaleKey: max(1, scale)])
-                let full = CGRect(x: 0, y: 0, width: w, height: h)
-                guard let output = filter?.outputImage, let pixelated = ciContext.createCGImage(output, from: full) else { continue }
+                let full = canvas
+                guard let output = filter?.outputImage, let pixelated = ciContext.createCGImage(output, from: CGRect(x: 0, y: 0, width: outW, height: outH)) else { continue }
                 ctx.saveGState()
                 if points.count == 1 {
                     let r = max(1, item.strokeWidth) / 2
@@ -78,11 +117,11 @@ public enum AnnotationRenderer {
                 ctx.move(to: start); ctx.addLine(to: end); ctx.strokePath()
                 if case .ruler = item.kind { drawText(PixelRuler.measure(from: start, to: end).label, at: end, size: 12, color: item.color.cgColor, background: true, in: ctx) }
             case let .arrow(start, end):
-                ctx.move(to: start); ctx.addLine(to: end); ctx.strokePath()
-                let angle = atan2(end.y-start.y, end.x-start.x), length = max(10, item.strokeWidth * 4), width = length * 0.45
-                let back = CGPoint(x: end.x-cos(angle)*length, y: end.y-sin(angle)*length)
-                ctx.move(to: end); ctx.addLine(to: CGPoint(x: back.x-sin(angle)*width, y: back.y+cos(angle)*width)); ctx.addLine(to: CGPoint(x: back.x+sin(angle)*width, y: back.y-cos(angle)*width)); ctx.closePath(); ctx.fillPath()
-            case let .rectangle(rect, radius): ctx.addPath(CGPath(roundedRect: rect.standardized, cornerWidth: max(0, radius), cornerHeight: max(0, radius), transform: nil)); ctx.strokePath()
+                if let path = ArrowGeometry.path(from: start, to: end, strokeWidth: item.strokeWidth) { ctx.addPath(path); ctx.fillPath() }
+            case let .rectangle(rect, radius):
+                let box = rect.standardized.insetBy(dx: 0, dy: 0)
+                let r = min(max(radius, item.strokeWidth * 1.5), min(box.width, box.height) / 2)
+                ctx.addPath(CGPath(roundedRect: box, cornerWidth: max(0, r), cornerHeight: max(0, r), transform: nil)); ctx.strokePath()
             case let .ellipse(rect): ctx.strokeEllipse(in: rect.standardized)
             case let .pen(points), let .highlighter(points):
                 guard let first = points.first else { continue }
@@ -99,11 +138,6 @@ public enum AnnotationRenderer {
             }
         }
         guard var image = ctx.makeImage() else { return nil }
-        if let crop = document.cropRect {
-            let rect = crop.standardized.intersection(CGRect(x: 0, y: 0, width: w, height: h)).integral
-            guard !rect.isNull, !rect.isEmpty, let cropped = image.cropping(to: CGRect(x: rect.minX, y: CGFloat(h)-rect.maxY, width: rect.width, height: rect.height)) else { return nil }
-            image = cropped
-        }
         let steps = document.rotationSteps
         if steps != 0 {
             let width = steps % 2 == 0 ? image.width : image.height, height = steps % 2 == 0 ? image.height : image.width
@@ -134,7 +168,7 @@ public enum AnnotationRenderer {
         ctx.addPath(freehandPath(points)); ctx.strokePath()
     }
     private static func drawText(_ text: String, at point: CGPoint, size: CGFloat, color: CGColor, background: Bool, outline: Bool = false, in ctx: CGContext) {
-        let font = CTFontCreateWithName("Helvetica" as CFString, max(1, size), nil)
+        let font = CTFontCreateWithName(".AppleSystemUIFont" as CFString, max(1, size), nil)
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font, NSAttributedString.Key(kCTForegroundColorAttributeName as String): color]))
         let bounds = CTLineGetBoundsWithOptions(line, [])
         if background { ctx.saveGState(); ctx.setFillColor(CGColor(gray: 0, alpha: 0.8)); ctx.addPath(CGPath(roundedRect: CGRect(x: point.x-5, y: point.y-4, width: max(bounds.width, 1)+10, height: max(bounds.height, size)+8), cornerWidth: 6, cornerHeight: 6, transform: nil)); ctx.fillPath(); ctx.restoreGState() }

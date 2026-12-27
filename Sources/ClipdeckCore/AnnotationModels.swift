@@ -109,7 +109,7 @@ public struct BackdropConfig: Equatable, Codable, Sendable {
 }
 public struct AnnotationDocument: Equatable, Sendable {
     private struct State: Equatable, Sendable {
-        var canvasSize: CGSize; var annotations: [AnnotationItem]; var cropRect: CGRect?; var rotationSteps: Int; var backdrop: BackdropConfig; var baseIndex: Int
+        var canvasSize: CGSize; var annotations: [AnnotationItem]; var cropRect: CGRect?; var rotationSteps: Int; var backdrop: BackdropConfig; var baseIndex: Int; var canvasFill: CanvasFillStyle
     }
     private var state: State
     private var undoStack: [State] = []; private var redoStack: [State] = []
@@ -119,10 +119,11 @@ public struct AnnotationDocument: Equatable, Sendable {
     public var rotationSteps: Int { state.rotationSteps }
     public var backdrop: BackdropConfig { state.backdrop }
     public var baseIndex: Int { state.baseIndex }
+    public var canvasFill: CanvasFillStyle { state.canvasFill }
     public var canUndo: Bool { !undoStack.isEmpty }; public var canRedo: Bool { !redoStack.isEmpty }
     public var nextCounterNumber: Int { (annotations.compactMap { item -> Int? in if case let .counter(_, number) = item.kind { return number }; return nil }.max() ?? 0) + 1 }
     public init(canvasSize: CGSize, annotations: [AnnotationItem] = [], cropRect: CGRect? = nil, rotationSteps: Int = 0, backdrop: BackdropConfig = .init()) {
-        state = State(canvasSize: canvasSize, annotations: annotations, cropRect: cropRect, rotationSteps: (rotationSteps % 4 + 4) % 4, backdrop: backdrop, baseIndex: 0)
+        state = State(canvasSize: canvasSize, annotations: annotations, cropRect: cropRect, rotationSteps: (rotationSteps % 4 + 4) % 4, backdrop: backdrop, baseIndex: 0, canvasFill: .frosted)
     }
     private mutating func change(_ body: (inout State) -> Void) {
         let old = state; body(&state)
@@ -139,6 +140,13 @@ public struct AnnotationDocument: Equatable, Sendable {
     public mutating func rotateClockwise() { change { $0.rotationSteps = ($0.rotationSteps + 1) % 4 } }
     public mutating func rotateCounterclockwise() { change { $0.rotationSteps = ($0.rotationSteps + 3) % 4 } }
     public mutating func setBackdrop(_ backdrop: BackdropConfig) { change { $0.backdrop = backdrop } }
+    public mutating func setCanvasFill(_ fill: CanvasFillStyle) { change { $0.canvasFill = fill } }
+    /// The visible canvas in base-image pixels. May extend outside the base image.
+    public var canvasRect: CGRect {
+        let base = CGRect(origin: .zero, size: canvasSize)
+        guard let crop = cropRect?.standardized, !crop.isEmpty else { return base }
+        return crop
+    }
     /// Swaps in a replacement base image (tracked by index) and clears edits baked into it.
     public mutating func replaceBase(index: Int, canvasSize: CGSize) {
         change {
@@ -178,21 +186,21 @@ public enum PixelRuler {
 
 /// Brush sizes for the paint-style tools, keyed by the Thin/Medium/Thick stroke choice.
 public enum AnnotationBrush {
-    public static func eraserWidth(forStroke stroke: CGFloat) -> CGFloat {
-        if stroke <= 1.5 { return 14 }
-        if stroke <= 5 { return 26 }
-        return 44
+    /// Stroke widths in image pixels, thin to thick.
+    public static let strokePresets: [CGFloat] = [2, 4, 6, 9, 13]
+    /// Mosaic block sizes in image pixels, fine to coarse.
+    public static let mosaicPresets: [CGFloat] = [6, 10, 16, 24, 36]
+    public static let defaultStroke: CGFloat = 4
+    public static let defaultMosaicBlock: CGFloat = 16
+
+    private static func level(_ stroke: CGFloat) -> Int {
+        var best = 0
+        for (i, preset) in strokePresets.enumerated() where abs(preset - stroke) < abs(strokePresets[best] - stroke) { best = i }
+        return best
     }
-    public static func mosaicWidth(forStroke stroke: CGFloat) -> CGFloat {
-        if stroke <= 1.5 { return 16 }
-        if stroke <= 5 { return 28 }
-        return 46
-    }
-    public static func textSize(forStroke stroke: CGFloat) -> CGFloat {
-        if stroke <= 1.5 { return 18 }
-        if stroke <= 5 { return 26 }
-        return 38
-    }
+    public static func eraserWidth(forStroke stroke: CGFloat) -> CGFloat { [12, 18, 26, 36, 48][level(stroke)] }
+    public static func mosaicWidth(forStroke stroke: CGFloat) -> CGFloat { [14, 20, 28, 38, 52][level(stroke)] }
+    public static func textSize(forStroke stroke: CGFloat) -> CGFloat { [16, 22, 30, 40, 54][level(stroke)] }
 }
 
 /// Decides what Command-C does inside the annotation editor.

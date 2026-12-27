@@ -39,7 +39,7 @@ public final class ScreenshotCaptureManager: NSObject {
         let task = Process(); task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); task.arguments = arguments + [url.path]
         do { try task.run(); task.waitUntilExit(); guard task.terminationStatus == 0, let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }; return data } catch { NSLog("Clipdeck capture failed: %@", error.localizedDescription); return nil }
     }
-    public func openEditor(image: CGImage, title: String?) { onWillOpenEditor?(); AnnotationEditorWindowController.show(image: image, title: title, settings: settings, onCommitClip: saveClip, onOCRText: copyText) }
+    public func openEditor(image: CGImage, title: String?, surroundings: CanvasSurroundings? = nil) { onWillOpenEditor?(); AnnotationEditorWindowController.show(image: image, title: title, surroundings: surroundings, settings: settings, onCommitClip: saveClip, onOCRText: copyText) }
     public func captureScrolling() { selectRegion(ocr: false, scrolling: true) }
     private func selectRegion(ocr: Bool, scrolling: Bool) {
         guard overlay == nil, hud == nil else { return }
@@ -58,7 +58,9 @@ public final class ScreenshotCaptureManager: NSObject {
                     DispatchQueue.main.async { if let text, !text.isEmpty { self.copyText(text) } else { FloatingToast.show("No text detected") } }
                 }
             } else if let data = AnnotationRenderer.encodePNG(cropped) {
-                self.saveClip(data, "Screenshot"); self.openEditor(image: cropped, title: "Screenshot")
+                self.saveClip(data, "Screenshot")
+                let origin = CanvasSurroundings.baseOrigin(cropTopLeft: crop, displayHeight: CGFloat(image.height))
+                self.openEditor(image: cropped, title: "Screenshot", surroundings: CanvasSurroundings(image: image, baseOrigin: origin))
             }
         }
         overlay = selector

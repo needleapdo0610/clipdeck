@@ -31,9 +31,9 @@ private func subjectImage() -> CGImage {
     #expect(mid.r > 0.9 && mid.g < 0.4)
     let corner = try #require(AnnotationRenderer.sampleColor(in: image, at: CGPoint(x: 4, y: 4)))
     #expect(corner.g > 0.9)
-    #expect(AnnotationBrush.eraserWidth(forStroke: 1) == 14)
-    #expect(AnnotationBrush.eraserWidth(forStroke: 3) == 26)
-    #expect(AnnotationBrush.eraserWidth(forStroke: 7) == 44)
+    #expect(AnnotationBrush.eraserWidth(forStroke: 2) == 12)
+    #expect(AnnotationBrush.eraserWidth(forStroke: 4) == 18)
+    #expect(AnnotationBrush.eraserWidth(forStroke: 13) == 48)
     let sampled = AnnotationRenderer.localBackgroundColor(in: base, around: CGPoint(x: 40, y: 30))
     #expect(sampled.r > 0.95 && sampled.g > 0.95)
 }
@@ -53,8 +53,8 @@ private func subjectImage() -> CGImage {
     #expect(onStroke.r > 0.2 && onStroke.r < 0.8)
     let offStroke = try #require(AnnotationRenderer.sampleColor(in: image, at: CGPoint(x: 1, y: 2)))
     #expect(offStroke.r < 0.1 || offStroke.r > 0.9)
-    #expect(AnnotationBrush.mosaicWidth(forStroke: 1) == 16)
-    #expect(AnnotationBrush.mosaicWidth(forStroke: 7) == 46)
+    #expect(AnnotationBrush.mosaicWidth(forStroke: 2) == 14)
+    #expect(AnnotationBrush.mosaicWidth(forStroke: 13) == 52)
 }
 
 @Test func cutoutRegionMathPadsAndClamps() {
