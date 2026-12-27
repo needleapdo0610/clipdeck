@@ -199,21 +199,26 @@ enum CanvasBackdrop {
             n ^= n >> 16
             return Float(n & 0xFFFFFF) / Float(0xFFFFFF)
         }
-        // Quintic value noise; each octave is rotated so the lattice never lines up into blocks.
+        // Gradient noise: no axis-aligned lattice, unlike value noise.
         func noise(_ x: Float, _ y: Float, _ seed: UInt32) -> Float {
             let xi = floor(x), yi = floor(y)
             let fx = x - xi, fy = y - yi
             let ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10), uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10)
             let x0 = Int(xi), y0 = Int(yi)
-            let a = hash(x0, y0, seed), b = hash(x0 + 1, y0, seed), c = hash(x0, y0 + 1, seed), d = hash(x0 + 1, y0 + 1, seed)
-            return (a + (b - a) * ux) * (1 - uy) + (c + (d - c) * ux) * uy
+            func dot(_ ox: Int, _ oy: Int) -> Float {
+                let ang = hash(x0 + ox, y0 + oy, seed) * 2 * .pi
+                return cos(ang) * (fx - Float(ox)) + sin(ang) * (fy - Float(oy))
+            }
+            let a = dot(0, 0), b = dot(1, 0), c = dot(0, 1), d = dot(1, 1)
+            let v = (a + (b - a) * ux) * (1 - uy) + (c + (d - c) * ux) * uy
+            return min(1, max(0, v * 0.72 + 0.5))
         }
-        func fbm(_ x: Float, _ y: Float, _ seed: UInt32, octaves: Int) -> Float {
+        func fbm(_ x: Float, _ y: Float, _ seed: UInt32, octaves: Int, gain: Float = 0.5) -> Float {
             var sum: Float = 0, amp: Float = 0.5, norm: Float = 0, f: Float = 1
             var px = x, py = y
             for o in 0..<octaves {
                 sum += amp * noise(px * f, py * f, seed &+ UInt32(o) * 101)
-                norm += amp; amp *= 0.5; f *= 2.07
+                norm += amp; amp *= gain; f *= 2.03
                 let rx = px * 0.8 - py * 0.6, ry = px * 0.6 + py * 0.8
                 px = rx + 17.3; py = ry + 9.1
             }
@@ -221,49 +226,47 @@ enum CanvasBackdrop {
         }
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue), let data = ctx.data else { return nil }
         let p = data.assumingMemoryBound(to: UInt8.self)
-        // Feature sizes in pixels, scaled so the look is stable across output sizes.
         let unit = Float(max(w, h)) / 1400
-        let dark: (Float, Float, Float) = (0.150, 0.122, 0.100)   // ~#261F1A
-        let light: (Float, Float, Float) = (0.300, 0.235, 0.172)  // ~#4D3C2C
-        let rust: (Float, Float, Float) = (0.55, 0.30, 0.15)
-        let orange: (Float, Float, Float) = (0.70, 0.41, 0.19)
-        let angle: Float = -0.42
+        let dark: (Float, Float, Float) = (0.149, 0.125, 0.102)  // ~#26201A
+        let light: (Float, Float, Float) = (0.322, 0.255, 0.192) // ~#524131
+        let grey: (Float, Float, Float) = (0.30, 0.28, 0.25)
+        let ochre: (Float, Float, Float) = (0.58, 0.38, 0.18)
+        let rust: (Float, Float, Float) = (0.50, 0.28, 0.13)
+        let angle: Float = -0.58
         let ca = cos(angle), sa = sin(angle)
         let span = hypot(Float(w), Float(h))
         let fw = Float(w), fh = Float(h)
-        for y in 0..<h {
+        DispatchQueue.concurrentPerform(iterations: h) { y in
             for x in 0..<w {
                 let px = Float(x) / unit, py = Float(y) / unit
-                // Gentle domain warp breaks up any remaining grid alignment.
-                let wx = px + 18 * (fbm(px / 70, py / 70, 5, octaves: 2) - 0.5)
-                let wy = py + 18 * (fbm(px / 70 + 3.7, py / 70 + 1.9, 6, octaves: 2) - 0.5)
-                let broad = fbm(wx / 110, wy / 110, 11, octaves: 4)
-                let medium = fbm(wx / 26, wy / 26, 23, octaves: 3)
-                let fine = noise(px / 1.6, py / 1.6, 37)
+                let wx = px + 28 * (fbm(px / 90, py / 90, 5, octaves: 2) - 0.5)
+                let wy = py + 28 * (fbm(px / 90 + 3.7, py / 90 + 1.9, 6, octaves: 2) - 0.5)
+                let broad = fbm(wx / 150, wy / 150, 11, octaves: 4)
+                let medium = fbm(wx / 34, wy / 34, 23, octaves: 4, gain: 0.55)
+                let grain = fbm(px / 1.8, py / 1.8, 37, octaves: 2)
                 let speck = hash(x, y, 53)
-                var t = 0.50 * broad + 0.28 * medium + 0.12 * fine + 0.10 * speck
-                t = min(1, max(0, (t - 0.5) * 1.25 + 0.5))
+                var t = 0.32 * broad + 0.36 * medium + 0.22 * grain + 0.10 * speck
+                t = min(1, max(0, (t - 0.48) * 1.75 + 0.46))
                 var r = dark.0 + (light.0 - dark.0) * t
                 var g = dark.1 + (light.1 - dark.1) * t
                 var b = dark.2 + (light.2 - dark.2) * t
-                // Sparse rust flecks: small irregular chips gathered in loose clusters.
-                let chip = noise(px / 2.4, py / 2.4, 71)
-                let cluster = fbm(px / 55, py / 55, 91, octaves: 2)
-                let blotch = fbm(px / 9, py / 9, 83, octaves: 2)
-                if blotch > 0.62 && cluster > 0.46 {
-                    let k = min(1, (blotch - 0.62) / 0.12) * min(1, (cluster - 0.46) / 0.18) * 0.22
+                let greyField = fbm(wx / 48, wy / 48, 41, octaves: 3)
+                let gk = min(1, max(0, (greyField - 0.55) / 0.2)) * 0.22
+                r += (grey.0 - r) * gk; g += (grey.1 - g) * gk; b += (grey.2 - b) * gk
+                let patch = fbm(wx / 18, wy / 18, 71, octaves: 3, gain: 0.6)
+                let cluster = fbm(px / 64, py / 64, 91, octaves: 2)
+                var pk = min(1, max(0, (patch - 0.60) / 0.14)) * min(1, max(0, (cluster - 0.46) / 0.14))
+                pk = pow(pk, 1.15) * 0.85
+                r += (ochre.0 - r) * pk; g += (ochre.1 - g) * pk; b += (ochre.2 - b) * pk
+                let chip = 0.65 * noise(px / 2.6 + 4.2, py / 2.6 - 1.7, 77) + 0.35 * noise(px / 1.5, py / 1.5, 78)
+                if chip > 0.70 && cluster > 0.48 && patch > 0.50 {
+                    let k = min(1, (chip - 0.70) / 0.10) * 0.55
                     r += (rust.0 - r) * k; g += (rust.1 - g) * k; b += (rust.2 - b) * k
                 }
-                if chip > 0.74 && cluster > 0.50 {
-                    let k = min(1, (chip - 0.74) / 0.10) * min(1, (cluster - 0.50) / 0.16) * 0.55
-                    let c = chip > 0.86 ? orange : rust
-                    r += (c.0 - r) * k; g += (c.1 - g) * k; b += (c.2 - b) * k
-                }
-                // Soft diagonal window light: a few wide, heavily feathered bands, about 10-18% luminance.
                 let dx = Float(x) - fw / 2, dy = Float(y) - fh / 2
                 let u = (dx * ca - dy * sa) / span + 0.5
                 func band(_ center: Float, _ width: Float) -> Float { let d = (u - center) / width; return exp(-d * d) }
-                let lum = 1 + 0.18 * band(0.20, 0.17) - 0.18 * band(0.48, 0.16) + 0.16 * band(0.76, 0.15) - 0.10 * band(0.02, 0.12)
+                let lum = 1 + 0.16 * band(0.20, 0.17) - 0.18 * band(0.48, 0.16) + 0.14 * band(0.76, 0.17)
                 r *= lum; g *= lum; b *= lum
                 let i = (y * w + x) * 4
                 p[i] = UInt8(min(255, max(0, r * 255)))
