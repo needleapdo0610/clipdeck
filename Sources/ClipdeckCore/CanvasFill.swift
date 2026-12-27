@@ -2,43 +2,29 @@ import CoreGraphics
 import CoreImage
 import Foundation
 
-/// Background used where the canvas extends past the captured screenshot and no real screen content is available.
 public enum CanvasFillStyle: String, CaseIterable, Codable, Sendable {
-    case frosted, vivid, darkGlass, lightFrost, gradient, aurora, solid, transparent
-
+    case auto, lavender, ocean, graphite, sand, mint, sunset, midnight, rustStone, concrete, slate, paper, solid, transparent
     public var title: String {
         switch self {
-        case .frosted: return "Frosted"
-        case .vivid: return "Vivid Blur"
-        case .darkGlass: return "Dark Glass"
-        case .lightFrost: return "Light Frost"
-        case .gradient: return "Gradient"
-        case .aurora: return "Aurora"
-        case .solid: return "Solid"
-        case .transparent: return "Transparent"
+        case .rustStone: return "Rust Stone"
+        default: return rawValue.capitalized
         }
     }
 }
 
-/// Full display capture kept with a region screenshot so the canvas can grow into the surrounding screen.
-public struct CanvasSurroundings: @unchecked Sendable {
-    public var image: CGImage
-    /// Bottom-left origin of the base image inside `image`, in display pixels.
-    public var baseOrigin: CGPoint
-    public init(image: CGImage, baseOrigin: CGPoint) { self.image = image; self.baseOrigin = baseOrigin }
-
-    /// Area of the display, expressed in base-image coordinates.
-    public var boundsInBase: CGRect {
-        CGRect(x: -baseOrigin.x, y: -baseOrigin.y, width: CGFloat(image.width), height: CGFloat(image.height))
-    }
-
-    /// Converts a top-left crop rect (as returned by region capture) into a bottom-left origin.
-    public static func baseOrigin(cropTopLeft crop: CGRect, displayHeight: CGFloat) -> CGPoint {
-        CGPoint(x: crop.minX, y: displayHeight - crop.maxY)
-    }
-}
-
 public enum CanvasExpansion {
+    public static func padded(_ canvas: CGRect, base: CGRect, fraction: CGFloat, minimum: CGFloat) -> CGRect {
+        let intersection = canvas.intersection(base)
+        let content = intersection.isNull || intersection.isEmpty ? canvas : intersection
+        let amount = max(minimum, min(content.width, content.height) * fraction).rounded(.up)
+        return content.insetBy(dx: -amount, dy: -amount).integral
+    }
+
+    public static func removingPadding(_ canvas: CGRect, base: CGRect) -> CGRect {
+        let intersection = canvas.intersection(base)
+        return intersection.isNull || intersection.isEmpty ? canvas : intersection
+    }
+
     /// True when `canvas` reaches outside `covered`.
     public static func extendsOutside(_ canvas: CGRect, covered: CGRect) -> Bool {
         let c = canvas.standardized, k = covered.standardized

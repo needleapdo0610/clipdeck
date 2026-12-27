@@ -89,33 +89,34 @@ private func pixels(_ image: CGImage) -> [UInt8] {
         #expect(hi.width == 642 && hi.height == 246)
     }
 
-    @Test func outwardExpansionUsesSurroundingsAndPadding() throws {
-        // Display 400x300, base crop at top-left (100, 50) size 120x80 -> bottom-left origin (100, 300-130).
-        let display = solidImage(width: 400, height: 300, color: CGColor(red: 0.1, green: 0.8, blue: 0.2, alpha: 1))
-        let origin = CanvasSurroundings.baseOrigin(cropTopLeft: CGRect(x: 100, y: 50, width: 120, height: 80), displayHeight: 300)
-        #expect(origin == CGPoint(x: 100, y: 170))
-        let surroundings = CanvasSurroundings(image: display, baseOrigin: origin)
-        #expect(surroundings.boundsInBase == CGRect(x: -100, y: -170, width: 400, height: 300))
+    @Test func paddingAndBackdrops() throws {
         let base = solidImage(width: 120, height: 80, color: CGColor(red: 0.1, green: 0.8, blue: 0.2, alpha: 1))
-        var doc = AnnotationDocument(canvasSize: CGSize(width: 120, height: 80))
-        // Expand 30 px left and 20 px down, still inside the display.
-        doc.applyCrop(CGRect(x: -30, y: -20, width: 150, height: 100))
-        let out = try #require(AnnotationRenderer.render(baseImage: base, document: doc, surroundings: surroundings))
-        #expect(out.width == 150 && out.height == 100)
-        let px = pixels(out)
-        // Top-left of output is surrounding content, green.
-        #expect(px[1] > 150 && px[0] < 80)
-
-        // Expand beyond the display on the left: that area uses the backdrop, not surrounding pixels.
-        doc.applyCrop(CGRect(x: -140, y: 0, width: 260, height: 80))
+        let bounds = CGRect(x: 0, y: 0, width: 120, height: 80)
+        let padded = CanvasExpansion.padded(bounds, base: bounds, fraction: 0.12, minimum: 48)
+        #expect(padded == bounds.insetBy(dx: -48, dy: -48))
+        #expect(CanvasExpansion.removingPadding(padded, base: bounds) == bounds)
+        let crop = bounds.insetBy(dx: 10, dy: 10)
+        #expect(CanvasExpansion.removingPadding(crop, base: bounds) == crop)
+        var doc = AnnotationDocument(canvasSize: bounds.size)
+        doc.setCropRect(padded)
         doc.setCanvasFill(.transparent)
-        let transparent = try #require(AnnotationRenderer.render(baseImage: base, document: doc, surroundings: surroundings))
-        #expect(transparent.width == 260)
-        let tp = pixels(transparent)
-        #expect(tp[3] == 0)
-        // Pixel that is still inside the display (document x = -120 -> output x = 20) is surrounding green.
-        let inside = (10 * transparent.width + 50) * 4
-        #expect(tp[inside + 3] == 255 && tp[inside + 1] > 150)
+        let transparent = try #require(AnnotationRenderer.render(baseImage: base, document: doc))
+        let px = pixels(transparent)
+        #expect(px[3] == 0)
+        #expect(px[((transparent.height / 2) * transparent.width + transparent.width / 2) * 4 + 3] == 255)
+        for style in CanvasFillStyle.allCases {
+            doc.setCanvasFill(style)
+            let image = try #require(AnnotationRenderer.render(baseImage: base, document: doc))
+            #expect(image.width == Int(padded.width) && image.height == Int(padded.height))
+            if style != .transparent { #expect(pixels(image)[3] == 255) }
+        }
+        doc.setCanvasFill(.solid)
+        let filled = try #require(AnnotationRenderer.render(baseImage: base, document: doc))
+        #expect(pixels(filled)[3] == 255)
+        doc.setWindowFrame(true)
+        let framed = try #require(AnnotationRenderer.render(baseImage: base, document: doc))
+        #expect(framed.width == Int(padded.width) && framed.height == Int(padded.height))
+        #expect(pixels(framed) != pixels(filled))
     }
 
     @Test func annotationsKeepPositionWhenCanvasExpandsLeft() throws {

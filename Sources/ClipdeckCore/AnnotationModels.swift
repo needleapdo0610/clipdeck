@@ -40,7 +40,7 @@ public enum AnnotationTool: String, CaseIterable, Codable, Sendable {
         case .blur: return "Drag to blur sensitive area"
         case .erase: return "Drag to erase like a brush"
         case .spotlight: return "Drag to spotlight an area"
-        case .crop: return "Drag to select an area, press Return to apply"
+        case .crop: return "Drag handles inward to crop, outward to add background. Return to apply"
         case .ruler: return "Drag to measure pixels"
         case .eyedropper: return "Click to copy a color"
         case .mosaicBrush: return "Drag to paint mosaic over an area"
@@ -109,7 +109,7 @@ public struct BackdropConfig: Equatable, Codable, Sendable {
 }
 public struct AnnotationDocument: Equatable, Sendable {
     private struct State: Equatable, Sendable {
-        var canvasSize: CGSize; var annotations: [AnnotationItem]; var cropRect: CGRect?; var rotationSteps: Int; var backdrop: BackdropConfig; var baseIndex: Int; var canvasFill: CanvasFillStyle
+        var canvasSize: CGSize; var annotations: [AnnotationItem]; var cropRect: CGRect?; var rotationSteps: Int; var backdrop: BackdropConfig; var baseIndex: Int; var canvasFill: CanvasFillStyle; var windowFrame: Bool
     }
     private var state: State
     private var undoStack: [State] = []; private var redoStack: [State] = []
@@ -120,10 +120,11 @@ public struct AnnotationDocument: Equatable, Sendable {
     public var backdrop: BackdropConfig { state.backdrop }
     public var baseIndex: Int { state.baseIndex }
     public var canvasFill: CanvasFillStyle { state.canvasFill }
+    public var windowFrame: Bool { state.windowFrame }
     public var canUndo: Bool { !undoStack.isEmpty }; public var canRedo: Bool { !redoStack.isEmpty }
     public var nextCounterNumber: Int { (annotations.compactMap { item -> Int? in if case let .counter(_, number) = item.kind { return number }; return nil }.max() ?? 0) + 1 }
     public init(canvasSize: CGSize, annotations: [AnnotationItem] = [], cropRect: CGRect? = nil, rotationSteps: Int = 0, backdrop: BackdropConfig = .init()) {
-        state = State(canvasSize: canvasSize, annotations: annotations, cropRect: cropRect, rotationSteps: (rotationSteps % 4 + 4) % 4, backdrop: backdrop, baseIndex: 0, canvasFill: .frosted)
+        state = State(canvasSize: canvasSize, annotations: annotations, cropRect: cropRect, rotationSteps: (rotationSteps % 4 + 4) % 4, backdrop: backdrop, baseIndex: 0, canvasFill: .rustStone, windowFrame: false)
     }
     private mutating func change(_ body: (inout State) -> Void) {
         let old = state; body(&state)
@@ -141,6 +142,7 @@ public struct AnnotationDocument: Equatable, Sendable {
     public mutating func rotateCounterclockwise() { change { $0.rotationSteps = ($0.rotationSteps + 3) % 4 } }
     public mutating func setBackdrop(_ backdrop: BackdropConfig) { change { $0.backdrop = backdrop } }
     public mutating func setCanvasFill(_ fill: CanvasFillStyle) { change { $0.canvasFill = fill } }
+    public mutating func setWindowFrame(_ enabled: Bool) { change { $0.windowFrame = enabled } }
     /// The visible canvas in base-image pixels. May extend outside the base image.
     public var canvasRect: CGRect {
         let base = CGRect(origin: .zero, size: canvasSize)

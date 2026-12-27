@@ -11,7 +11,7 @@ public enum AnnotationRenderer {
         return CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     }
     /// `pixelScale` renders at a multiple of image pixels, so on-screen previews stay sharp when zoomed.
-    public static func render(baseImage: CGImage, document: AnnotationDocument, pixelScale: CGFloat = 1, surroundings: CanvasSurroundings? = nil, solidFill: AnnotationColor = AnnotationColor(r: 0.18, g: 0.2, b: 0.25)) -> CGImage? {
+    public static func render(baseImage: CGImage, document: AnnotationDocument, pixelScale: CGFloat = 1, solidFill: AnnotationColor = AnnotationColor(r: 0.18, g: 0.2, b: 0.25)) -> CGImage? {
         let w = baseImage.width, h = baseImage.height
         let baseBounds = CGRect(x: 0, y: 0, width: w, height: h)
         let canvas = document.canvasRect.integral
@@ -25,29 +25,38 @@ public enum AnnotationRenderer {
         ctx.interpolationQuality = .high
         ctx.setShouldAntialias(true)
         let expanded = CanvasExpansion.extendsOutside(canvas, covered: baseBounds)
-        let covered = surroundings?.boundsInBase ?? baseBounds
-        let blankExtension = expanded && CanvasExpansion.extendsOutside(canvas, covered: covered)
-        if expanded {
-            CanvasBackdrop.draw(document.canvasFill, base: baseImage, canvas: canvas, solid: solidFill, pixelScale: scale, in: ctx)
-            if let surroundings {
-                ctx.saveGState(); ctx.clip(to: canvas)
-                ctx.draw(surroundings.image, in: surroundings.boundsInBase)
-                ctx.restoreGState()
-            }
-            ctx.saveGState()
-            if blankExtension {
-                let radius = min(18, max(6, min(baseBounds.width, baseBounds.height) * 0.012))
-                let frame = CGPath(roundedRect: baseBounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
-                ctx.saveGState()
-                ctx.setShadow(offset: CGSize(width: 0, height: -6), blur: 28, color: CGColor(gray: 0, alpha: 0.38))
-                ctx.addPath(frame); ctx.setFillColor(CGColor(gray: 0, alpha: 1)); ctx.fillPath()
-                ctx.restoreGState()
-                ctx.addPath(frame); ctx.clip()
-            }
+        if expanded { CanvasBackdrop.draw(document.canvasFill, base: baseImage, canvas: canvas, solid: solidFill, pixelScale: scale, in: ctx) }
+        let content = canvas.intersection(baseBounds)
+        if !content.isNull && !content.isEmpty {
+            let framed = document.windowFrame
+            let barHeight = framed ? min(64, max(26, content.width * 0.032)) : 0
+            let outer = CGRect(x: content.minX, y: content.minY, width: content.width, height: content.height + barHeight)
+            let radius = min(22, max(8, min(content.width, content.height) * 0.012))
+            let path = CGPath(roundedRect: outer, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            if expanded || framed {
+                if document.canvasFill != .transparent { for (blur, alpha, offset) in [(min(content.width, content.height) * 0.07, 0.34, min(content.width, content.height) * 0.025), (min(content.width, content.height) * 0.012, 0.30, min(content.width, content.height) * 0.004)] {
+                    ctx.saveGState(); ctx.setShadow(offset: CGSize(width: 0, height: -offset), blur: blur, color: CGColor(gray: 0, alpha: alpha))
+                    ctx.addPath(path); ctx.setFillColor(CGColor(gray: 0, alpha: 1)); ctx.fillPath(); ctx.restoreGState()
+                } }
+                ctx.saveGState(); ctx.addPath(path); ctx.clip()
+            } else { ctx.saveGState() }
             ctx.draw(baseImage, in: baseBounds)
+            if framed {
+                let sample = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                sample?.draw(baseImage, in: CGRect(x: 0, y: -9, width: 1, height: 10))
+                let p = sample?.data?.assumingMemoryBound(to: UInt8.self)
+                let dark = p.map { Int($0[0]) + Int($0[1]) + Int($0[2]) < 384 } ?? true
+                ctx.setFillColor(CGColor(gray: dark ? 0.17 : 0.925, alpha: 1))
+                ctx.fill(CGRect(x: content.minX, y: content.maxY, width: content.width, height: barHeight))
+                ctx.setFillColor(CGColor(gray: dark ? 0.08 : 0.75, alpha: 1)); ctx.fill(CGRect(x: content.minX, y: content.maxY, width: content.width, height: 1))
+                let dot = min(12, max(7, barHeight * 0.32))
+                let colors: [(CGFloat, CGFloat, CGFloat)] = [(1, 95/255, 87/255), (254/255, 188/255, 46/255), (40/255, 200/255, 64/255)]
+                for (i, c) in colors.enumerated() {
+                    ctx.setFillColor(CGColor(red: c.0, green: c.1, blue: c.2, alpha: 1))
+                    ctx.fillEllipse(in: CGRect(x: content.minX + barHeight * 0.35 + CGFloat(i) * dot * 1.7, y: content.maxY + (barHeight-dot)/2, width: dot, height: dot))
+                }
+            }
             ctx.restoreGState()
-        } else {
-            ctx.draw(baseImage, in: baseBounds)
         }
         func bitmapRect(_ rect: CGRect) -> CGRect {
             CGRect(x: (rect.minX - canvas.minX) * sx, y: (rect.minY - canvas.minY) * sy, width: rect.width * sx, height: rect.height * sy)

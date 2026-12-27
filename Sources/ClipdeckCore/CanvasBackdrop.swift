@@ -1,163 +1,274 @@
+import AppKit
 import CoreGraphics
 import CoreImage
 import Foundation
 
 enum CanvasBackdrop {
-    private static let ciContext = CIContext(options: [.cacheIntermediates: false])
+    private static let ciContext = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!])
+    private static let cache = NSCache<NSString, CGImage>()
 
-    /// Draws the fill for `canvas` (document coordinates) into `ctx`, whose CTM is already in document coordinates.
     static func draw(_ style: CanvasFillStyle, base: CGImage, canvas: CGRect, solid: AnnotationColor, pixelScale: CGFloat, in ctx: CGContext) {
-        switch style {
-        case .transparent:
+        if style == .transparent { return }
+        if style == .solid { ctx.setFillColor(solid.cgColor); ctx.fill(canvas); return }
+        let width = max(1, min(4096, Int((canvas.width * pixelScale).rounded())))
+        let height = max(1, min(4096, Int((canvas.height * pixelScale).rounded())))
+        // Key on aspect and pixel size so the pattern is identical on screen and in export.
+        let aspect = Int((CGFloat(width) / CGFloat(height) * 20).rounded())
+        let key = "\(style.rawValue)|\(aspect)|\(style == .auto ? ObjectIdentifier(base).hashValue : 0)" as NSString
+        if let image = cache.object(forKey: key) {
+            ctx.saveGState(); ctx.interpolationQuality = .high; ctx.draw(image, in: canvas); ctx.restoreGState()
             return
-        case .solid:
-            ctx.setFillColor(solid.cgColor); ctx.fill(canvas)
-        case .gradient:
-            drawGradient(colors: palette(of: base), canvas: canvas, in: ctx)
-            addNoise(canvas: canvas, alpha: 0.035, in: ctx)
-        case .aurora:
-            drawAurora(colors: palette(of: base), canvas: canvas, in: ctx)
-            addNoise(canvas: canvas, alpha: 0.035, in: ctx)
-        case .frosted, .vivid, .darkGlass, .lightFrost:
-            if let image = blurred(style, base: base, canvas: canvas, pixelScale: pixelScale) {
-                ctx.saveGState(); ctx.clip(to: canvas)
-                ctx.interpolationQuality = .high
-                ctx.draw(image, in: canvas)
-                ctx.restoreGState()
-            }
-            if style == .darkGlass { drawVignette(canvas: canvas, in: ctx) }
-            addNoise(canvas: canvas, alpha: style == .darkGlass ? 0.05 : 0.03, in: ctx)
         }
-    }
-
-    private static func blurred(_ style: CanvasFillStyle, base: CGImage, canvas: CGRect, pixelScale: CGFloat) -> CGImage? {
-        let input = CIImage(cgImage: base).clampedToExtent()
-        // Work at reduced resolution for speed; the blur hides the downscale.
-        let target = CGFloat(900)
-        let longest = max(canvas.width, canvas.height) * max(1, pixelScale)
-        let down = min(1, target / max(longest, 1))
-        let small = input.transformed(by: CGAffineTransform(scaleX: down, y: down))
-        let cover = max(canvas.width / CGFloat(base.width), canvas.height / CGFloat(base.height)) * 1.08
-        let scaled = small.transformed(by: CGAffineTransform(scaleX: cover, y: cover))
-        let extent = scaled.extent
-        let dx = (canvas.midX * down) - extent.midX, dy = (canvas.midY * down) - extent.midY
-        let centered = scaled.transformed(by: CGAffineTransform(translationX: dx, y: dy))
-        let radius = max(canvas.width, canvas.height) * down * (style == .vivid ? 0.07 : 0.09)
-        var output = centered.clampedToExtent().applyingGaussianBlur(sigma: Double(max(2, radius)))
+        let image: CGImage?
         switch style {
-        case .vivid:
-            output = output.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.75, kCIInputContrastKey: 1.08, kCIInputBrightnessKey: 0.02])
-        case .darkGlass:
-            output = output.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.15, kCIInputBrightnessKey: -0.16, kCIInputContrastKey: 1.05])
-        case .lightFrost:
-            output = output.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0.75, kCIInputBrightnessKey: 0.08])
-            output = output.applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: 0.72, y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: 0.72, z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: 0.72, w: 0),
-                "inputBiasVector": CIVector(x: 0.28, y: 0.28, z: 0.28, w: 0)])
+        case .rustStone, .concrete, .slate, .paper:
+            image = texture(style, width: width, height: height)
         default:
-            output = output.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.2, kCIInputBrightnessKey: -0.02])
+            image = mesh(colors: style == .auto ? palette(of: base) : gradientColors(style), width: width, height: height)
         }
-        let crop = CGRect(x: canvas.minX * down, y: canvas.minY * down, width: canvas.width * down, height: canvas.height * down).integral
-        return ciContext.createCGImage(output, from: crop)
+        guard let image else { return }
+        cache.setObject(image, forKey: key)
+        ctx.saveGState(); ctx.interpolationQuality = .high; ctx.draw(image, in: canvas); ctx.restoreGState()
     }
 
-    private static func drawVignette(canvas: CGRect, in ctx: CGContext) {
-        let colors = [CGColor(gray: 0, alpha: 0), CGColor(gray: 0, alpha: 0.38)] as CFArray
-        guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) else { return }
-        ctx.saveGState(); ctx.clip(to: canvas)
-        let radius = hypot(canvas.width, canvas.height) / 2
-        ctx.drawRadialGradient(gradient, startCenter: CGPoint(x: canvas.midX, y: canvas.midY), startRadius: radius * 0.35, endCenter: CGPoint(x: canvas.midX, y: canvas.midY), endRadius: radius, options: [.drawsAfterEndLocation])
-        ctx.restoreGState()
-    }
+    // MARK: Mesh gradients
 
-    private static func drawGradient(colors: [CGColor], canvas: CGRect, in ctx: CGContext) {
-        guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: nil) else { return }
-        ctx.saveGState(); ctx.clip(to: canvas)
-        ctx.drawLinearGradient(gradient, start: CGPoint(x: canvas.minX, y: canvas.maxY), end: CGPoint(x: canvas.maxX, y: canvas.minY), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-        ctx.restoreGState()
-    }
-
-    private static func drawAurora(colors input: [CGColor], canvas: CGRect, in ctx: CGContext) {
-        let colors = input.map { color -> CGColor in
-            guard let c = color.converted(to: CGColorSpaceCreateDeviceRGB(), intent: .defaultIntent, options: nil), let comps = c.components, comps.count >= 3 else { return color }
-            let l = 0.2126 * comps[0] + 0.7152 * comps[1] + 0.0722 * comps[2]
-            func sat(_ v: CGFloat) -> CGFloat { min(1, max(0, l + (v - l) * 1.9)) }
-            return CGColor(red: sat(comps[0]), green: sat(comps[1]), blue: sat(comps[2]), alpha: 1)
+    private static func gradientColors(_ style: CanvasFillStyle) -> [NSColor] {
+        switch style {
+        case .lavender: return [color(0xB8A9DC), color(0xE8B9C2), color(0xF3D2B8), color(0xC9B6E4)]
+        case .ocean: return [color(0x3F6FA8), color(0x4FA3AE), color(0x8FC9C4), color(0x5B86C4)]
+        case .graphite: return [color(0x2C3038), color(0x454B57), color(0x5C6370), color(0x343943)]
+        case .sand: return [color(0xE9D8BF), color(0xF4EADA), color(0xD9C1A2), color(0xEEDFC9)]
+        case .mint: return [color(0xA9D8C4), color(0xDCE8CF), color(0x8FC4BE), color(0xBFE0CF)]
+        case .sunset: return [color(0xE39AA0), color(0xF2BFA8), color(0xB98BB5), color(0xF0A98F)]
+        case .midnight: return [color(0x1E2145), color(0x343A6E), color(0x4E4A7E), color(0x262A55)]
+        default: return [color(0x7484AA), color(0xA3A9C4), color(0xB7A5B5), color(0x8C95B8)]
         }
-        ctx.saveGState(); ctx.clip(to: canvas)
-        ctx.setFillColor(colors[0]); ctx.fill(canvas)
-        let spots: [(CGFloat, CGFloat, CGFloat)] = [(0.05, 0.9, 0.85), (0.95, 0.85, 0.8), (0.15, 0.05, 0.8), (0.9, 0.1, 0.75), (0.55, 0.55, 0.5)]
-        for (i, spot) in spots.enumerated() {
-            let color = colors[i % colors.count]
-            let clear = color.copy(alpha: 0) ?? color
-            guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [color, clear] as CFArray, locations: [0, 1]) else { continue }
-            let center = CGPoint(x: canvas.minX + canvas.width * spot.0, y: canvas.minY + canvas.height * spot.1)
-            ctx.drawRadialGradient(gradient, startCenter: center, startRadius: 0, endCenter: center, endRadius: max(canvas.width, canvas.height) * spot.2, options: [])
-        }
-        ctx.restoreGState()
     }
 
-    /// Three harmonious colors sampled from the screenshot, softened toward a rich mid tone.
-    static func palette(of image: CGImage) -> [CGColor] {
-        let side = 24
+    /// Smooth multi-blob gradient rendered in 16-bit with sub-visible dithering, so there is no banding and no grain.
+    private static func mesh(colors: [NSColor], width: Int, height: Int) -> CGImage? {
+        guard let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 16, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        let rect = CGRect(x: 0, y: 0, width: width, height: height)
+        let cg = colors.map { $0.usingColorSpace(.sRGB)!.cgColor }
+        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [cg[0], cg[2]] as CFArray, locations: nil) {
+            bitmap.drawLinearGradient(g, start: CGPoint(x: 0, y: rect.maxY), end: CGPoint(x: rect.maxX, y: 0), options: [])
+        }
+        let spots: [(CGFloat, CGFloat, CGFloat, Int)] = [(0.08, 0.92, 0.85, 1), (0.95, 0.12, 0.9, 2), (0.85, 0.95, 0.6, 3), (0.1, 0.08, 0.65, 1), (0.5, 0.5, 0.45, 2)]
+        let longest = max(rect.width, rect.height)
+        for spot in spots {
+            let tint = cg[spot.3 % cg.count]
+            let clear = tint.copy(alpha: 0)!
+            guard let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [tint, tint.copy(alpha: 0.55)!, clear] as CFArray, locations: [0, 0.45, 1]) else { continue }
+            let c = CGPoint(x: rect.width * spot.0, y: rect.height * spot.1)
+            bitmap.drawRadialGradient(g, startCenter: c, startRadius: 0, endCenter: c, endRadius: longest * spot.2, options: [])
+        }
+        // Gentle light falloff from the top keeps the surface from looking flat.
+        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [CGColor(gray: 1, alpha: 0.10), CGColor(gray: 1, alpha: 0), CGColor(gray: 0, alpha: 0.10)] as CFArray, locations: [0, 0.5, 1]) {
+            bitmap.drawLinearGradient(g, start: CGPoint(x: 0, y: rect.maxY), end: CGPoint(x: 0, y: 0), options: [])
+        }
+        // dither disabled
+        return bitmap.makeImage()
+    }
+
+    /// Adds +-1/255 ordered noise, invisible to the eye but enough to break 8-bit banding.
+    private static func dither(_ ctx: CGContext) {
+        guard let data = ctx.data else { return }
+        let w = ctx.width, h = ctx.height, stride = ctx.bytesPerRow / 2
+        let p = data.assumingMemoryBound(to: UInt16.self)
+        var seed: UInt32 = 0x2545F491
+        for y in 0..<h {
+            for x in 0..<w {
+                seed = seed &* 1664525 &+ 1013904223
+                let n = Int(seed >> 24) - 128
+                let i = y * stride + x * 4
+                for c in 0..<3 {
+                    p[i + c] = UInt16(min(65535, max(0, Int(p[i + c]) + n)))
+                }
+            }
+        }
+    }
+
+    // MARK: Procedural textures
+
+    private struct TexturePalette { var dark: (CGFloat, CGFloat, CGFloat); var mid: (CGFloat, CGFloat, CGFloat); var light: (CGFloat, CGFloat, CGFloat); var accent: (CGFloat, CGFloat, CGFloat); var lightStrength: CGFloat; var shadowStrength: CGFloat }
+
+    private static func rgb(_ hex: Int) -> (CGFloat, CGFloat, CGFloat) {
+        (CGFloat((hex >> 16) & 255) / 255, CGFloat((hex >> 8) & 255) / 255, CGFloat(hex & 255) / 255)
+    }
+
+    private static func texture(_ style: CanvasFillStyle, width: Int, height: Int) -> CGImage? {
+        let palette: TexturePalette
+        switch style {
+        case .rustStone: palette = TexturePalette(dark: rgb(0x2B1E17), mid: rgb(0x5E4230), light: rgb(0x96704C), accent: rgb(0xA4552A), lightStrength: 0.22, shadowStrength: 0.46)
+        case .concrete: palette = TexturePalette(dark: rgb(0x6E6D6A), mid: rgb(0x9C9A95), light: rgb(0xC4C1BA), accent: rgb(0x8A8780), lightStrength: 0.16, shadowStrength: 0.26)
+        case .slate: palette = TexturePalette(dark: rgb(0x1B222A), mid: rgb(0x333E49), light: rgb(0x55636F), accent: rgb(0x3E4C5A), lightStrength: 0.16, shadowStrength: 0.40)
+        default: palette = TexturePalette(dark: rgb(0xCDBFA8), mid: rgb(0xE6DCCA), light: rgb(0xF6F0E4), accent: rgb(0xD8C8AE), lightStrength: 0.08, shadowStrength: 0.16)
+        }
+        // Render at a moderate size; texture detail does not need full resolution and upscaling stays smooth.
+        // Always generate at a fixed resolution for this aspect so thumbnails cannot poison the cache.
+        let ratio = CGFloat(width) / CGFloat(height)
+        let w = max(2, Int(ratio >= 1 ? 1400 : 1400 * ratio)), h = max(2, Int(ratio >= 1 ? 1400 / ratio : 1400))
+        let extent = CGRect(x: 0, y: 0, width: w, height: h)
+        
+        func noise(cells: Int, seed: UInt32) -> CIImage {
+            // Seeded value noise, upsampled smoothly, so screen and export match exactly.
+            let n = max(2, cells)
+            var grid = [CGFloat](repeating: 0, count: n * n)
+            var s = seed
+            for i in 0..<(n * n) { s = s &* 1664525 &+ 1013904223; grid[i] = CGFloat(s >> 8) / CGFloat(1 << 24) }
+            func smooth(_ t: CGFloat) -> CGFloat { t * t * (3 - 2 * t) }
+            var bytes = [UInt8](repeating: 255, count: w * h * 4)
+            for y in 0..<h {
+                let gy = CGFloat(y) / CGFloat(h) * CGFloat(n - 1)
+                let y0 = min(n - 2, Int(gy)), fy = smooth(gy - CGFloat(y0))
+                for x in 0..<w {
+                    let gx = CGFloat(x) / CGFloat(w) * CGFloat(n - 1)
+                    let x0 = min(n - 2, Int(gx)), fx = smooth(gx - CGFloat(x0))
+                    let a = grid[y0 * n + x0], b = grid[y0 * n + x0 + 1], c = grid[(y0 + 1) * n + x0], d = grid[(y0 + 1) * n + x0 + 1]
+                    let v = (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy
+                    let byte = UInt8(min(255, max(0, v * 255)))
+                    let i = (y * w + x) * 4
+                    bytes[i] = byte; bytes[i+1] = byte; bytes[i+2] = byte
+                }
+            }
+            let provider = CGDataProvider(data: Data(bytes) as CFData)!
+            let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)!
+            return CIImage(cgImage: image)
+        }
+        func grain(seed: UInt32) -> CIImage {
+            var s = seed
+            var bytes = [UInt8](repeating: 255, count: w * h * 4)
+            for i in 0..<(w * h) {
+                s = s &* 1664525 &+ 1013904223
+                let byte = UInt8(s >> 24)
+                bytes[i*4] = byte; bytes[i*4+1] = byte; bytes[i*4+2] = byte
+            }
+            let provider = CGDataProvider(data: Data(bytes) as CFData)!
+            let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+            return CIImage(cgImage: image).clampedToExtent().applyingGaussianBlur(sigma: 0.7).cropped(to: extent)
+        }
+        // Large blotches, medium mottling, fine grain.
+        let big = noise(cells: 5, seed: 11)
+        let medium = noise(cells: 22, seed: 23)
+        let fine = grain(seed: 37)
+        func contrast(_ image: CIImage, _ amount: CGFloat) -> CIImage {
+            image.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0, kCIInputContrastKey: amount, kCIInputBrightnessKey: 0])
+        }
+        var surface = contrast(big, 2.2).applyingFilter("CIMultiplyBlendMode", parameters: [kCIInputBackgroundImageKey: contrast(medium, 1.6)])
+        surface = surface.applyingFilter("CISoftLightBlendMode", parameters: [kCIInputBackgroundImageKey: contrast(fine, 1.2)])
+        // Map grayscale surface onto the palette.
+        func vec(_ c: (CGFloat, CGFloat, CGFloat), _ scale: CGFloat = 1) -> CIVector { CIVector(x: c.0 * scale, y: c.1 * scale, z: c.2 * scale, w: 0) }
+        let d = palette.dark, l = palette.light
+        surface = surface.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: l.0 - d.0, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: l.1 - d.1, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: l.2 - d.2, w: 0),
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+            "inputBiasVector": CIVector(x: d.0, y: d.1, z: d.2, w: 0)])
+        // Rust / accent patches from a separate blotch field, thresholded softly.
+        if style == .rustStone || style == .paper {
+            let patches = contrast(noise(cells: 9, seed: 71), 2.6)
+                .applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0), "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)])
+            let a = palette.accent
+            let tinted = patches.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0), "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputAVector": CIVector(x: style == .rustStone ? 0.55 : 0.35, y: 0, z: 0, w: 0),
+                "inputBiasVector": CIVector(x: a.0, y: a.1, z: a.2, w: 0)])
+            surface = tinted.applyingFilter("CISourceOverCompositing", parameters: [kCIInputBackgroundImageKey: surface])
+        }
+        _ = vec
+
+        guard var cg = ciContext.createCGImage(surface, from: extent, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()) else { return nil }
+        guard let bitmap = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        bitmap.interpolationQuality = .high
+        bitmap.draw(cg, in: extent)
+        drawWindowLight(in: bitmap, rect: extent, light: palette.lightStrength, shadow: palette.shadowStrength)
+        guard let composed = bitmap.makeImage() else { return nil }
+        cg = composed
+        return cg
+    }
+
+    /// Soft diagonal bands of sunlight and shadow, like light through blinds or leaves.
+    private static func drawWindowLight(in ctx: CGContext, rect: CGRect, light: CGFloat, shadow: CGFloat) {
+        let w = rect.width, h = rect.height
+        let longest = max(w, h)
+        ctx.saveGState()
+        ctx.clip(to: rect)
+        // Work along a diagonal axis.
+        ctx.translateBy(x: w / 2, y: h / 2)
+        ctx.rotate(by: -0.42)
+        let span = longest * 1.6
+        // (center, width, isLight, strength) along the diagonal, in fractions of span.
+        let bands: [(CGFloat, CGFloat, Bool, CGFloat)] = [
+            (-0.46, 0.10, false, 0.7), (-0.34, 0.07, true, 0.9), (-0.25, 0.05, false, 0.8),
+            (-0.12, 0.12, true, 1.0), (0.02, 0.06, false, 0.9), (0.10, 0.04, true, 0.6),
+            (0.20, 0.10, false, 1.0), (0.33, 0.08, true, 0.8), (0.45, 0.09, false, 0.6)
+        ]
+        for band in bands {
+            let peak = band.2 ? light * band.3 : shadow * band.3
+            let tone: CGFloat = band.2 ? 1 : 0
+            let c = CGColor(gray: tone, alpha: peak)
+            let edge = CGColor(gray: tone, alpha: 0)
+            guard let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [edge, c, c, edge] as CFArray, locations: [0, 0.35, 0.65, 1]) else { continue }
+            let cx = band.0 * span, half = band.1 * span
+            ctx.saveGState()
+            ctx.clip(to: CGRect(x: cx - half, y: -span, width: half * 2, height: span * 2))
+            ctx.drawLinearGradient(g, start: CGPoint(x: cx - half, y: 0), end: CGPoint(x: cx + half, y: 0), options: [])
+            ctx.restoreGState()
+        }
+        ctx.restoreGState()
+        // Soft vignette for depth.
+        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [CGColor(gray: 0, alpha: 0), CGColor(gray: 0, alpha: shadow * 0.45)] as CFArray, locations: [0, 1]) {
+            ctx.saveGState(); ctx.clip(to: rect)
+            let r = hypot(w, h) / 2
+            ctx.drawRadialGradient(g, startCenter: CGPoint(x: w * 0.5, y: h * 0.55), startRadius: r * 0.45, endCenter: CGPoint(x: w * 0.5, y: h * 0.5), endRadius: r * 1.05, options: [.drawsAfterEndLocation])
+            ctx.restoreGState()
+        }
+    }
+
+    private static func color(_ rgb: Int) -> NSColor { NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: 1) }
+
+    /// Dominant hues of the screenshot, tuned into a pleasant muted mesh.
+    private static func palette(of image: CGImage) -> [NSColor] {
+        let side = 16
         guard let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
-            return [CGColor(gray: 0.3, alpha: 1), CGColor(gray: 0.5, alpha: 1), CGColor(gray: 0.4, alpha: 1)]
+            return gradientColors(.lavender)
         }
         ctx.interpolationQuality = .medium
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
-        guard let data = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return [CGColor(gray: 0.4, alpha: 1)] }
-        var buckets: [Int: (CGFloat, CGFloat, CGFloat, CGFloat)] = [:]
+        guard let data = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return gradientColors(.lavender) }
+        var bins = [(weight: CGFloat, x: CGFloat, y: CGFloat)](repeating: (0, 0, 0), count: 12)
+        var grayWeight: CGFloat = 0, total: CGFloat = 0
         for i in 0..<(side * side) {
-            let r = CGFloat(data[i*4]) / 255, g = CGFloat(data[i*4+1]) / 255, b = CGFloat(data[i*4+2]) / 255
-            let key = (Int(r * 5) * 36) + (Int(g * 5) * 6) + Int(b * 5)
-            let maxC = max(r, g, b), minC = min(r, g, b)
-            let saturation = maxC == 0 ? 0 : (maxC - minC) / maxC
-            let weight = 0.35 + saturation
-            let old = buckets[key] ?? (0, 0, 0, 0)
-            buckets[key] = (old.0 + r * weight, old.1 + g * weight, old.2 + b * weight, old.3 + weight)
+            let c = NSColor(srgbRed: CGFloat(data[i*4]) / 255, green: CGFloat(data[i*4+1]) / 255, blue: CGFloat(data[i*4+2]) / 255, alpha: 1)
+            var hue: CGFloat = 0, sat: CGFloat = 0, bri: CGFloat = 0, a: CGFloat = 0
+            c.getHue(&hue, saturation: &sat, brightness: &bri, alpha: &a)
+            total += 1
+            if sat < 0.15 || bri < 0.12 { grayWeight += 1; continue }
+            let weight = sat * (0.4 + bri * 0.6)
+            let bin = min(11, Int(hue * 12))
+            bins[bin].weight += weight
+            bins[bin].x += cos(hue * 2 * .pi) * weight
+            bins[bin].y += sin(hue * 2 * .pi) * weight
         }
-        let sorted = buckets.values.sorted { $0.3 > $1.3 }
-        var picked: [(CGFloat, CGFloat, CGFloat)] = []
-        for bucket in sorted {
-            let c = (bucket.0 / bucket.3, bucket.1 / bucket.3, bucket.2 / bucket.3)
-            if picked.allSatisfy({ hypot(hypot($0.0 - c.0, $0.1 - c.1), $0.2 - c.2) > 0.18 }) { picked.append(c) }
-            if picked.count == 3 { break }
+        let ranked = bins.indices.sorted { bins[$0].weight > bins[$1].weight }
+        var hues: [CGFloat] = []
+        for index in ranked where bins[index].weight > 0 {
+            var hue = atan2(bins[index].y, bins[index].x) / (2 * .pi)
+            if hue < 0 { hue += 1 }
+            // Muddy olive/brown hues become warm terracotta.
+            if hue > 40/360 && hue < 80/360 { hue = 0.05 }
+            if hues.allSatisfy({ min(abs($0 - hue), 1 - abs($0 - hue)) > 0.08 }) { hues.append(hue) }
+            if hues.count == 2 { break }
         }
-        while picked.count < 3 {
-            let base = picked.last ?? (0.35, 0.4, 0.5)
-            picked.append((min(1, base.0 + 0.15), min(1, base.1 + 0.1), min(1, base.2 + 0.2)))
-        }
-        return picked.map { c in
-            // Slightly desaturate and keep luminance in a pleasant range.
-            let l = 0.2126 * c.0 + 0.7152 * c.1 + 0.0722 * c.2
-            func tune(_ v: CGFloat) -> CGFloat {
-                var x = l + (v - l) * 0.8
-                if l > 0.78 { x *= 0.78 / l } else if l < 0.22 { x = x * 0.6 + 0.12 }
-                return min(1, max(0, x))
-            }
-            return CGColor(red: tune(c.0), green: tune(c.1), blue: tune(c.2), alpha: 1)
-        }
-    }
-
-    /// Deterministic fine grain so gradients don't band; identical on screen and in export.
-    private static func addNoise(canvas: CGRect, alpha: CGFloat, in ctx: CGContext) {
-        let side = 128
-        var pixels = [UInt8](repeating: 0, count: side * side * 4)
-        var seed: UInt32 = 0x9E3779B9
-        for i in 0..<(side * side) {
-            seed = seed &* 1664525 &+ 1013904223
-            let v = CGFloat(seed >> 24) / 255
-            let a = alpha
-            let premultiplied = UInt8((v * a * 255).rounded())
-            pixels[i*4] = premultiplied; pixels[i*4+1] = premultiplied; pixels[i*4+2] = premultiplied; pixels[i*4+3] = UInt8((a * 255).rounded())
-        }
-        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
-              let noise = CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return }
-        ctx.saveGState(); ctx.clip(to: canvas)
-        ctx.interpolationQuality = .none
-        ctx.draw(noise, in: canvas, byTiling: true)
-        ctx.restoreGState()
+        if hues.isEmpty || grayWeight / max(total, 1) > 0.92 { return [color(0x8E9BB8), color(0xB4B8CC), color(0xC9BFCB), color(0x9AA6C2)] }
+        let h0 = hues[0], h1 = hues.count > 1 ? hues[1] : (h0 + 0.08).truncatingRemainder(dividingBy: 1)
+        return [
+            NSColor(hue: h0, saturation: 0.42, brightness: 0.74, alpha: 1),
+            NSColor(hue: h1, saturation: 0.34, brightness: 0.82, alpha: 1),
+            NSColor(hue: h0, saturation: 0.28, brightness: 0.86, alpha: 1),
+            NSColor(hue: h1, saturation: 0.46, brightness: 0.68, alpha: 1)
+        ]
     }
 }
