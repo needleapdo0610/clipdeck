@@ -34,10 +34,7 @@ public enum AnnotationRenderer {
             let radius = min(22, max(8, min(content.width, content.height) * 0.012))
             let path = CGPath(roundedRect: outer, cornerWidth: radius, cornerHeight: radius, transform: nil)
             if expanded || framed {
-                if document.canvasFill != .transparent { for (blur, alpha, offset) in [(min(content.width, content.height) * 0.07, 0.34, min(content.width, content.height) * 0.025), (min(content.width, content.height) * 0.012, 0.30, min(content.width, content.height) * 0.004)] {
-                    ctx.saveGState(); ctx.setShadow(offset: CGSize(width: 0, height: -offset), blur: blur, color: CGColor(gray: 0, alpha: alpha))
-                    ctx.addPath(path); ctx.setFillColor(CGColor(gray: 0, alpha: 1)); ctx.fillPath(); ctx.restoreGState()
-                } }
+                if document.canvasFill != .transparent { CanvasCard.shadow(path: path, contentSize: content.size, in: ctx) }
                 ctx.saveGState(); ctx.addPath(path); ctx.clip()
             } else { ctx.saveGState() }
             ctx.draw(baseImage, in: baseBounds)
@@ -46,15 +43,7 @@ public enum AnnotationRenderer {
                 sample?.draw(baseImage, in: CGRect(x: 0, y: -9, width: 1, height: 10))
                 let p = sample?.data?.assumingMemoryBound(to: UInt8.self)
                 let dark = p.map { Int($0[0]) + Int($0[1]) + Int($0[2]) < 384 } ?? true
-                ctx.setFillColor(CGColor(gray: dark ? 0.17 : 0.925, alpha: 1))
-                ctx.fill(CGRect(x: content.minX, y: content.maxY, width: content.width, height: barHeight))
-                ctx.setFillColor(CGColor(gray: dark ? 0.08 : 0.75, alpha: 1)); ctx.fill(CGRect(x: content.minX, y: content.maxY, width: content.width, height: 1))
-                let dot = min(12, max(7, barHeight * 0.32))
-                let colors: [(CGFloat, CGFloat, CGFloat)] = [(1, 95/255, 87/255), (254/255, 188/255, 46/255), (40/255, 200/255, 64/255)]
-                for (i, c) in colors.enumerated() {
-                    ctx.setFillColor(CGColor(red: c.0, green: c.1, blue: c.2, alpha: 1))
-                    ctx.fillEllipse(in: CGRect(x: content.minX + barHeight * 0.35 + CGFloat(i) * dot * 1.7, y: content.maxY + (barHeight-dot)/2, width: dot, height: dot))
-                }
+                CanvasCard.titleBar(content: content, barHeight: barHeight, color: CGColor(gray: dark ? 0.17 : 0.925, alpha: 1), separator: CGColor(gray: dark ? 0.08 : 0.75, alpha: 1), in: ctx)
             }
             ctx.restoreGState()
         }

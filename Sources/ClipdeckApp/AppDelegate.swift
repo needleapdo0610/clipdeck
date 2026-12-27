@@ -100,6 +100,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(withTitle: menuTitle("Capture Window", shortcut: settings.screenshot.windowCapture), action: #selector(captureWindow), keyEquivalent: "")
             menu.addItem(withTitle: menuTitle("Scrolling Capture", shortcut: settings.screenshot.scrollingCapture), action: #selector(captureScrolling), keyEquivalent: "")
             menu.addItem(withTitle: menuTitle("Capture OCR Text", shortcut: settings.screenshot.ocrCapture), action: #selector(captureOCR), keyEquivalent: "")
+            menu.addItem(withTitle: "New Code Shot", action: #selector(newCodeShot), keyEquivalent: "")
             menu.addItem(.separator())
             menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
             menu.addItem(withTitle: "Clear Unpinned History", action: #selector(clearUnpinned), keyEquivalent: "")
@@ -145,6 +146,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.terminate(nil)
     }
 
+    @objc private func newCodeShot() {
+        drawer.dismiss(animated: false)
+        CodeShotWindowController.show(saveClip: { [weak self] data, title in self?.saveImage(data, title: title) }, editImage: { [weak self] image in self?.captureManager.openEditor(image: image, title: "Code Shot") })
+    }
     @objc private func captureRegion() { capture(2) }
     @objc private func captureWindow() { capture(3) }
     @objc private func captureScrolling() { capture(4) }

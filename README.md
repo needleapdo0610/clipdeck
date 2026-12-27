@@ -96,3 +96,7 @@ Clipdeck is a clean-room implementation written from scratch under the MIT Licen
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+## Code Shot
+
+Right-click the status-bar icon and choose **New Code Shot** to turn clipboard text into a code image. Edit the code, choose a language and theme, and adjust the backdrop, padding, line numbers, and window frame. Use **Edit code** to change the text. Pasted text is tidied automatically: common indentation is removed, tabs become spaces, and extra blank lines are collapsed. Long code lines wrap with a hanging indent, and plain prose, including Chinese, is reflowed into a comfortable line width. Copy (⌘C) adds the PNG to your clipboard and history and closes the window; Save PNG (⌘S) exports it, and Annotate opens it in the annotation editor. The image is rendered at 2× resolution.
