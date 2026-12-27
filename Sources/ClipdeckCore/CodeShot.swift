@@ -274,6 +274,8 @@ public enum CodeShotRenderer {
             let number = String(lineNumber), x = rect.minX + 32 + CGFloat(String(lines.count).count - number.count) * charWidth
             draw(number, x: x, y: rect.maxY - bar - 36 - CGFloat(i) * lineHeight, color: theme.muted, font: ctFont)
         } }
-        ctx.restoreGState(); return ctx.makeImage()
+        ctx.restoreGState()
+        if options.backdrop == .rustStone { CanvasBackdrop.applyRustWindowLight(in: ctx) }
+        return ctx.makeImage()
     }
 }

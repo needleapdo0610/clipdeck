@@ -135,6 +135,7 @@ public enum AnnotationRenderer {
                 drawText("\(number)", at: CGPoint(x: center.x-radius*0.4, y: center.y-radius*0.4), size: radius, color: AnnotationColor.white.cgColor, background: false, in: ctx)
             }
         }
+        if expanded && document.canvasFill == .rustStone { CanvasBackdrop.applyRustWindowLight(in: ctx) }
         guard var image = ctx.makeImage() else { return nil }
         let steps = document.rotationSteps
         if steps != 0 {

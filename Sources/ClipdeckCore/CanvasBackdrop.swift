@@ -232,10 +232,6 @@ enum CanvasBackdrop {
         let grey: (Float, Float, Float) = (0.30, 0.28, 0.25)
         let ochre: (Float, Float, Float) = (0.58, 0.38, 0.18)
         let rust: (Float, Float, Float) = (0.50, 0.28, 0.13)
-        let angle: Float = -0.58
-        let ca = cos(angle), sa = sin(angle)
-        let span = hypot(Float(w), Float(h))
-        let fw = Float(w), fh = Float(h)
         DispatchQueue.concurrentPerform(iterations: h) { y in
             for x in 0..<w {
                 let px = Float(x) / unit, py = Float(y) / unit
@@ -256,18 +252,13 @@ enum CanvasBackdrop {
                 let patch = fbm(wx / 18, wy / 18, 71, octaves: 3, gain: 0.6)
                 let cluster = fbm(px / 64, py / 64, 91, octaves: 2)
                 var pk = min(1, max(0, (patch - 0.60) / 0.14)) * min(1, max(0, (cluster - 0.46) / 0.14))
-                pk = pow(pk, 1.15) * 0.85
+                pk = pow(pk, 1.15) * 0.48
                 r += (ochre.0 - r) * pk; g += (ochre.1 - g) * pk; b += (ochre.2 - b) * pk
-                let chip = 0.65 * noise(px / 2.6 + 4.2, py / 2.6 - 1.7, 77) + 0.35 * noise(px / 1.5, py / 1.5, 78)
-                if chip > 0.70 && cluster > 0.48 && patch > 0.50 {
-                    let k = min(1, (chip - 0.70) / 0.10) * 0.55
+                let chip = 0.65 * noise(px / 1.5 + 4.2, py / 1.5 - 1.7, 77) + 0.35 * noise(px / 0.9, py / 0.9, 78)
+                if chip > 0.76 && cluster > 0.48 && patch > 0.50 {
+                    let k = min(1, (chip - 0.76) / 0.10) * 0.32
                     r += (rust.0 - r) * k; g += (rust.1 - g) * k; b += (rust.2 - b) * k
                 }
-                let dx = Float(x) - fw / 2, dy = Float(y) - fh / 2
-                let u = (dx * ca - dy * sa) / span + 0.5
-                func band(_ center: Float, _ width: Float) -> Float { let d = (u - center) / width; return exp(-d * d) }
-                let lum = 1 + 0.16 * band(0.20, 0.17) - 0.18 * band(0.48, 0.16) + 0.14 * band(0.76, 0.17)
-                r *= lum; g *= lum; b *= lum
                 let i = (y * w + x) * 4
                 p[i] = UInt8(min(255, max(0, r * 255)))
                 p[i + 1] = UInt8(min(255, max(0, g * 255)))
@@ -276,6 +267,44 @@ enum CanvasBackdrop {
             }
         }
         return ctx.makeImage()
+    }
+
+    /// Soft diagonal window light laid over the finished image, including the card.
+    /// Three broad mullion bands: lit areas are about 20% brighter than the shadows.
+    static func applyRustWindowLight(in ctx: CGContext) {
+        guard let data = ctx.data else { return }
+        let w = ctx.width, h = ctx.height, stride = ctx.bytesPerRow
+        guard w > 1, h > 1 else { return }
+        let p = data.assumingMemoryBound(to: UInt8.self)
+        let span = Float(w + h)
+        func smooth(_ t: Float) -> Float {
+            let x = min(1, max(0, t))
+            return x * x * (3 - 2 * x)
+        }
+        // Signed band: +1 light, -1 shadow. Wide feathered edges, flat middle.
+        func band(_ u: Float, _ center: Float, _ half: Float, _ feather: Float) -> Float {
+            let d = abs(u - center)
+            return 1 - smooth((d - (half - feather)) / max(feather, 0.001))
+        }
+        DispatchQueue.concurrentPerform(iterations: h) { row in
+            for x in 0..<w {
+                // Bitmap rows start at the top. Bands slope from upper left toward lower right, matching the reference.
+                let u = (Float(x) - Float(row) + Float(h)) / span
+                let lightA = band(u, 0.22, 0.16, 0.10)
+                let shadow = band(u, 0.50, 0.13, 0.09)
+                let lightB = band(u, 0.78, 0.16, 0.10)
+                let signed = min(1, lightA + lightB) - shadow
+                let lum = 1 + 0.09 * signed
+                let warm = max(0, signed)
+                let i = row * stride + x * 4
+                let r = Float(p[i]) * lum * (1 + 0.05 * warm)
+                let g = Float(p[i + 1]) * lum * (1 + 0.016 * warm)
+                let b = Float(p[i + 2]) * lum * (1 - 0.035 * warm)
+                p[i] = UInt8(min(255, max(0, r)))
+                p[i + 1] = UInt8(min(255, max(0, g)))
+                p[i + 2] = UInt8(min(255, max(0, b)))
+            }
+        }
     }
 
     /// Soft diagonal bands of sunlight and shadow, like light through blinds or leaves.
