@@ -51,6 +51,7 @@ final class TranslationHUD: NSObject {
     private let scroll = NSScrollView()
     private let textView = NSTextView()
     private let noteLabel = NSTextField(labelWithString: "")
+    private var buttonGlass: [CardButton: NSView] = [:]
     private let copyButton = CardButton(title: "Copy")
     private let replaceButton = CardButton(title: "Replace")
     private let originalButton = CardButton(title: "Show original")
@@ -71,6 +72,7 @@ final class TranslationHUD: NSObject {
         }
         hideGeneration += 1
         isCard = false
+        root.showsProgressGlass = true
         content = nil
         self.selection = selection
         mouse = point
@@ -105,6 +107,7 @@ final class TranslationHUD: NSObject {
     func showCard(_ content: CardContent, selection: CGRect?, mouse: NSPoint) {
         hideGeneration += 1
         isCard = true
+        root.showsProgressGlass = false
         self.content = content
         showingOriginal = false
         self.selection = selection
@@ -238,8 +241,21 @@ final class TranslationHUD: NSObject {
         if let topLeft = draggedTopLeft {
             frame = TranslationCardPlacement.clamp(CGRect(x: topLeft.x, y: topLeft.y - height, width: width, height: height), screens: NSScreen.screens.map(\.visibleFrame))
         }
+        syncButtonGlass()
         present(panel, frame: frame)
         setCardBusy(false)
+    }
+
+    /// Keeps each button's glass capsule aligned with the button, and hides it when the button is hidden.
+    func syncButtonGlass() {
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        for (button, glass) in buttonGlass {
+            glass.frame = button.frame
+            glass.isHidden = button.isHidden || reduce || !isCard
+            if #available(macOS 26.0, *), let g = glass as? NSGlassEffectView { g.cornerRadius = button.frame.height / 2 }
+            button.usesGlass = !reduce
+            button.needsDisplay = true
+        }
     }
 
     static func direction(_ source: String, _ target: String) -> String {
@@ -283,6 +299,7 @@ final class TranslationHUD: NSObject {
     }
 
     private func setCardViews(hidden: Bool) {
+        defer { syncButtonGlass() }
         for v in [grip, header, swapButton, closeButton, scroll, noteLabel, copyButton, replaceButton, originalButton] as [NSView] { v.isHidden = hidden }
     }
 
@@ -346,6 +363,16 @@ final class TranslationHUD: NSObject {
         closeButton.target = self; closeButton.action = #selector(closeTapped)
 
         for v in [capsuleLabel, spinner, grip, header, swapButton, closeButton, scroll, noteLabel, copyButton, replaceButton, originalButton] as [NSView] { root.addSubview(v) }
+        if #available(macOS 26.0, *) {
+            for b in [copyButton, replaceButton, originalButton, swapButton, closeButton] {
+                let g = NSGlassEffectView()
+                g.style = .regular
+                if #available(macOS 27.0, *) { g.effectIsInteractive = true }
+                root.addSubview(g, positioned: .below, relativeTo: b)
+                buttonGlass[b] = g
+                b.usesGlass = true
+            }
+        }
         panel.contentView = root
         self.panel = panel
         return panel
@@ -484,7 +511,20 @@ final class CardRootView: NSView {
     override func mouseEntered(with event: NSEvent) { onHover?(true) }
     override func mouseExited(with event: NSEvent) { onHover?(false) }
     override var mouseDownCanMoveWindow: Bool { true }
+
+    /// Card buttons are drawn compact, but their hit area extends to at least 44pt.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        for case let button as CardButton in subviews where !button.isHidden && button.isEnabled {
+            var r = button.frame
+            r = r.insetBy(dx: -max(0, (44 - r.width) / 2), dy: -max(0, (44 - r.height) / 2))
+            if r.contains(local) { return button }
+        }
+        return super.hitTest(point)
+    }
     private let effect = NSVisualEffectView()
+    private var progressGlass: NSView?
+    var showsProgressGlass = false { didSet { applyColors() } }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -495,12 +535,23 @@ final class CardRootView: NSView {
         effect.autoresizingMask = [.width, .height]
         addSubview(effect, positioned: .below, relativeTo: nil)
         wantsLayer = true
+        if #available(macOS 26.0, *) {
+            let g = NSGlassEffectView()
+            g.style = .regular
+            g.cornerRadius = 14
+            g.autoresizingMask = [.width, .height]
+            addSubview(g, positioned: .below, relativeTo: nil)
+            progressGlass = g
+        }
     }
+
     required init?(coder: NSCoder) { nil }
 
     override func layout() {
         super.layout()
         effect.frame = bounds
+        progressGlass?.frame = bounds
+        if #available(macOS 26.0, *), let g = progressGlass as? NSGlassEffectView { g.cornerRadius = corner }
         layer?.cornerRadius = corner
     }
 
@@ -513,7 +564,14 @@ final class CardRootView: NSView {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         // Same smoked surface as the Clipdeck drawer (DesignSystem smokedTint + scrim).
         effect.isHidden = true
-        layer?.backgroundColor = dark ? NSColor(calibratedRed: 0.062, green: 0.078, blue: 0.106, alpha: 0.98).cgColor : NSColor(calibratedRed: 0.965, green: 0.97, blue: 0.98, alpha: 0.97).cgColor
+        // The progress HUD is floating chrome, so it uses Liquid Glass; the result card keeps a solid content surface.
+        let glassHUD = showsProgressGlass && progressGlass != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        progressGlass?.isHidden = !glassHUD
+        if glassHUD {
+            layer?.backgroundColor = NSColor.clear.cgColor
+        } else {
+            layer?.backgroundColor = dark ? NSColor(calibratedRed: 0.062, green: 0.078, blue: 0.106, alpha: 0.98).cgColor : NSColor(calibratedRed: 0.965, green: 0.97, blue: 0.98, alpha: 0.97).cgColor
+        }
         layer?.borderColor = dark ? NSColor.white.withAlphaComponent(0.12).cgColor : NSColor.black.withAlphaComponent(0.10).cgColor
         // A hairline highlight along the top edge.
         layer?.cornerCurve = .continuous
@@ -523,6 +581,7 @@ final class CardRootView: NSView {
 /// Small rounded button used in the translation card.
 final class CardButton: NSButton {
     var prominent = false { didSet { needsDisplay = true } }
+    var usesGlass = false { didSet { needsDisplay = true } }
     private var hovering = false { didSet { needsDisplay = true } }
     private var tracking: NSTrackingArea?
 
@@ -551,13 +610,19 @@ final class CardButton: NSButton {
     override func draw(_ dirtyRect: NSRect) {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: bounds.height / 2, yRadius: bounds.height / 2)
-        let base: CGFloat = prominent ? 0.16 : 0.07
-        let alpha = base + (hovering ? 0.06 : 0) + (isHighlighted ? 0.06 : 0)
-        (dark ? NSColor.white : NSColor.black).withAlphaComponent(isEnabled ? alpha : alpha * 0.5).setFill()
-        path.fill()
-        (dark ? NSColor.white : NSColor.black).withAlphaComponent(0.10).setStroke()
-        path.lineWidth = 1
-        path.stroke()
+        if !usesGlass {
+            let base: CGFloat = prominent ? 0.16 : 0.07
+            let alpha = base + (hovering ? 0.06 : 0) + (isHighlighted ? 0.06 : 0)
+            (dark ? NSColor.white : NSColor.black).withAlphaComponent(isEnabled ? alpha : alpha * 0.5).setFill()
+            path.fill()
+            (dark ? NSColor.white : NSColor.black).withAlphaComponent(0.10).setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        } else if prominent || isHighlighted {
+            // Tint the primary action slightly so it reads as the default.
+            (dark ? NSColor.white : NSColor.black).withAlphaComponent(isHighlighted ? 0.14 : 0.08).setFill()
+            path.fill()
+        }
         let color = (dark ? NSColor.white : NSColor.black).withAlphaComponent(isEnabled ? 0.88 : 0.4)
         if imagePosition == .imageOnly, let image {
             let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold).applying(.init(paletteColors: [color]))

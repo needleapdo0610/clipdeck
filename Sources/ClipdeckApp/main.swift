@@ -62,14 +62,28 @@ if let i = arguments.firstIndex(of: "--render-settings") {
     let dir = i + 1 < arguments.count ? arguments[i + 1] : "."
     _ = NSApplication.shared
     MainActor.assumeIsolated {
+        let sizes: [(String, NSSize)] = [("default", NSSize(width: 540, height: 760)), ("min", NSSize(width: 520, height: 420))]
         for (name, dark) in [("dark", true), ("light", false)] {
-            let controller = SettingsWindowController(settings: ClipdeckSettings.load(), onSettingsChanged: { _ in })
-            if let rep = controller.renderForReview(dark: dark, showProvider: true), let png = rep.representation(using: .png, properties: [:]) {
-                try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("settings-translation-\(name).png"))
+            for (sizeName, size) in sizes {
+                for bottom in [false, true] {
+                    let suffix = sizeName + (bottom ? "-bottom" : "-top")
+                    let controller = SettingsWindowController(settings: ClipdeckSettings.load(), onSettingsChanged: { _ in })
+                    if let rep = controller.renderForReview(dark: dark, showProvider: true, size: size, bottom: bottom), let png = rep.representation(using: .png, properties: [:]) {
+                        try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("settings-provider-\(name)-\(suffix).png"))
+                    }
+                    let onDevice = SettingsWindowController(settings: ClipdeckSettings.load(), onSettingsChanged: { _ in })
+                    if let rep = onDevice.renderForReview(dark: dark, showProvider: false, size: size, bottom: bottom), let png = rep.representation(using: .png, properties: [:]) {
+                        try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("settings-ondevice-\(name)-\(suffix).png"))
+                    }
+                }
             }
-            let onDevice = SettingsWindowController(settings: ClipdeckSettings.load(), onSettingsChanged: { _ in })
-            if let rep = onDevice.renderForReview(dark: dark, showProvider: false), let png = rep.representation(using: .png, properties: [:]) {
-                try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("settings-ondevice-\(name).png"))
+            let full = SettingsWindowController(settings: ClipdeckSettings.load(), onSettingsChanged: { _ in })
+            if let rep = full.renderForReview(dark: dark, showProvider: true, size: NSSize(width: 540, height: 760), fullHeight: true), let png = rep.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("settings-provider-\(name)-full.png"))
+            }
+            let fullOn = SettingsWindowController(settings: ClipdeckSettings.load(), onSettingsChanged: { _ in })
+            if let rep = fullOn.renderForReview(dark: dark, showProvider: false, size: NSSize(width: 540, height: 760), fullHeight: true), let png = rep.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("settings-ondevice-\(name)-full.png"))
             }
         }
         exit(0)

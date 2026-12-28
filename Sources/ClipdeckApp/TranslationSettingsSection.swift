@@ -16,7 +16,7 @@ final class TranslationSettingsSection: NSObject, NSTextFieldDelegate {
     private let recorder: ShortcutRecorderControl
     private let warning = NSTextField(labelWithString: "")
     private let providerRows = NSStackView()
-    private let testButton = NSButton(title: "Test", target: nil, action: nil)
+    private let testButton = SettingsGlassButton(title: "Test", target: nil, action: #selector(TranslationSettingsSection.testProvider))
     private var testTask: Task<Void, Never>?
     private let baseURLRow = NSStackView()
 
@@ -26,12 +26,10 @@ final class TranslationSettingsSection: NSObject, NSTextFieldDelegate {
         super.init()
     }
 
-    var labelColumnWidth: CGFloat = 150
-    var contentWidth: CGFloat = 492
-    var controlWidth: CGFloat = 250
     private let presetPopup = NSPopUpButton()
-    private weak var privacyNote: NSTextField?
-    private var warningRow = NSStackView()
+    private var warningRow = NSView()
+    private var baseURLContainer = NSView()
+    private var keyButtons: [NSButton] = []
 
     static let presets: [(title: String, engine: TranslationEngine, baseURL: String, model: String)] = [
         ("Apple On-Device", .onDevice, "", ""),
@@ -41,32 +39,6 @@ final class TranslationSettingsSection: NSObject, NSTextFieldDelegate {
         ("Anthropic", .anthropic, "", "claude-haiku-4-5"),
         ("Gemini", .gemini, "", "gemini-2.5-flash-lite"),
     ]
-
-    private func formLabel(_ text: String) -> NSTextField {
-        let l = NSTextField(labelWithString: text)
-        l.alignment = .right
-        l.textColor = NordTheme.primaryText
-        l.font = NSFont.systemFont(ofSize: 13)
-        l.widthAnchor.constraint(equalToConstant: labelColumnWidth).isActive = true
-        return l
-    }
-
-    private func formRow(_ label: String?, _ controls: [NSView], trailing: NSView? = nil) -> NSStackView {
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 10
-        row.addArrangedSubview(formLabel(label ?? ""))
-        for c in controls { row.addArrangedSubview(c) }
-        if let trailing {
-            let spacer = NSView()
-            spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-            row.addArrangedSubview(spacer)
-            row.addArrangedSubview(trailing)
-        }
-        row.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
-        return row
-    }
 
     private func currentPresetIndex() -> Int {
         if settings.engine == .onDevice { return 0 }
@@ -79,25 +51,22 @@ final class TranslationSettingsSection: NSObject, NSTextFieldDelegate {
         return settings.engine == .anthropic ? 4 : 5
     }
 
-    func addViews(to stack: NSStackView, header: NSTextField) {
-        stack.addArrangedSubview(header)
-        let note = NSTextField(wrappingLabelWithString: "Select text in any app and press the shortcut to replace it with its translation. Text that is not editable is shown in a card instead; hold ⌥ with the shortcut to always show the card. The direction is detected automatically, and line breaks, bullets and indentation are kept.")
-        note.font = NSFont.systemFont(ofSize: 11)
-        note.textColor = NordTheme.secondaryText
-        stack.addArrangedSubview(note)
-        note.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
+    func addViews(to section: SettingsSectionView) {
+        section.add(SettingsForm.helper("Select text in any app and press the shortcut to replace it with its translation. Text that is not editable is shown in a card instead; hold ⌥ with the shortcut to always show the card. The direction is detected automatically, and line breaks, bullets and indentation are kept.").row)
 
         for popup in [languageA, languageB] {
             popup.addItems(withTitles: TranslationLanguage.all.map(\.name))
             popup.target = self
             popup.action = #selector(changed)
-            popup.widthAnchor.constraint(equalToConstant: 150).isActive = true
+            SettingsForm.fixedWidth(popup, 124)
         }
         languageA.selectItem(at: TranslationLanguage.all.firstIndex { $0.code == settings.languageA } ?? 0)
         languageB.selectItem(at: TranslationLanguage.all.firstIndex { $0.code == settings.languageB } ?? 1)
-        stack.addArrangedSubview(formRow("Languages:", [languageA, label("↔"), languageB]))
+        let arrow = NSTextField(labelWithString: "↔")
+        arrow.textColor = SettingsStyle.secondaryText
+        section.add(SettingsForm.row("Languages:", [languageA, arrow, languageB]))
 
-        stack.addArrangedSubview(formRow("Translate selection:", [recorder]))
+        section.add(SettingsForm.row("Translate selection:", [recorder]))
         recorder.onKeyRecorded = { [weak self] key, modifiers in self?.record(key: key, modifiers: modifiers) }
         recorder.onClear = { [weak self] in
             guard let self else { return }
@@ -105,81 +74,63 @@ final class TranslationSettingsSection: NSObject, NSTextFieldDelegate {
             self.recorder.shortcut = self.settings.shortcut
             self.persist()
         }
-        warning.textColor = NordTheme.amber
-        warning.font = NSFont.systemFont(ofSize: 11)
+        warning.textColor = SettingsStyle.warning
+        warning.font = SettingsStyle.helperFont
         warning.isHidden = true
-        warningRow = formRow(nil, [warning])
+        warningRow = SettingsForm.helperView(warning)
         warningRow.isHidden = true
-        stack.addArrangedSubview(warningRow)
+        section.add(warningRow)
 
         presetPopup.addItems(withTitles: Self.presets.map(\.title))
         presetPopup.selectItem(at: currentPresetIndex())
         presetPopup.target = self
         presetPopup.action = #selector(presetChanged)
-        presetPopup.widthAnchor.constraint(equalToConstant: 180).isActive = true
-        stack.addArrangedSubview(formRow("Engine:", [presetPopup]))
+        SettingsForm.fixedWidth(presetPopup, 180)
+        section.add(SettingsForm.row("Engine:", [presetPopup]))
 
-        providerRows.orientation = .vertical
-        providerRows.alignment = .leading
-        providerRows.spacing = 10
         for field in [baseURLField, modelField, keyField] {
             field.delegate = self
-            field.widthAnchor.constraint(equalToConstant: field === keyField ? 190 : controlWidth).isActive = true
+            SettingsForm.fixedWidth(field, SettingsStyle.controlWidth)
         }
         baseURLField.stringValue = settings.baseURL
         modelField.stringValue = settings.model
-        baseURLRow.setViews([formRow("Base URL:", [baseURLField])], in: .leading)
-        baseURLRow.orientation = .vertical
-        baseURLRow.alignment = .leading
-        providerRows.addArrangedSubview(baseURLRow)
+        baseURLContainer = SettingsForm.row("Base URL:", [baseURLField])
+        providerRows.orientation = .vertical
+        providerRows.alignment = .leading
+        providerRows.spacing = 4
+        providerRows.translatesAutoresizingMaskIntoConstraints = false
+        providerRows.addArrangedSubview(baseURLContainer)
         modelField.placeholderString = "model"
-        providerRows.addArrangedSubview(formRow("Model:", [modelField]))
+        providerRows.addArrangedSubview(SettingsForm.row("Model:", [modelField]))
         keyField.placeholderString = "Stored in Keychain"
-        let saveKey = NSButton(title: "Save Key", target: self, action: #selector(saveKey))
-        testButton.target = self
-        testButton.action = #selector(testProvider)
-        providerRows.addArrangedSubview(formRow("API key:", [keyField, saveKey, testButton]))
-        keyStatus.font = NSFont.systemFont(ofSize: 11)
-        keyStatus.textColor = NordTheme.secondaryText
-        providerRows.addArrangedSubview(formRow(nil, [keyStatus]))
-        stack.addArrangedSubview(providerRows)
+        providerRows.addArrangedSubview(SettingsForm.row("API key:", [keyField]))
+        let saveKey = SettingsWindowController.glassButton("Save Key", target: self, action: #selector(saveKey))
+        testButton.button.target = self
+        testButton.button.action = #selector(testProvider)
+        providerRows.addArrangedSubview(SettingsForm.row(nil, [saveKey, testButton]))
+        keyStatus.font = SettingsStyle.helperFont
+        keyStatus.textColor = SettingsStyle.secondaryText
+        keyStatus.maximumNumberOfLines = 0
+        providerRows.addArrangedSubview(SettingsForm.helperView(keyStatus))
+        section.add(providerRows)
+        for v in providerRows.arrangedSubviews { v.widthAnchor.constraint(equalTo: providerRows.widthAnchor).isActive = true }
 
-        let privacy = NSTextField(wrappingLabelWithString: "Apple On-Device keeps text on this Mac. An AI provider receives the selected text; if it fails or takes longer than 8 seconds, Clipdeck falls back to on-device translation.")
-        privacy.font = NSFont.systemFont(ofSize: 11)
-        privacy.textColor = NordTheme.secondaryText
-        privacy.maximumNumberOfLines = 0
-        stack.addArrangedSubview(privacy)
-        privacy.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
-        privacyNote = privacy
+        section.add(SettingsForm.helper("Apple On-Device keeps text on this Mac. An AI provider receives the selected text; if it fails or takes longer than 8 seconds, Clipdeck falls back to on-device translation.").row)
         refreshProviderVisibility()
     }
 
     var recorderControl: ShortcutRecorderControl { recorder }
 
-    private func label(_ text: String) -> NSTextField {
-        let l = NSTextField(labelWithString: text)
-        l.textColor = NordTheme.secondaryText
-        return l
-    }
-
-    private func row(_ views: [NSView]) -> NSStackView {
-        let r = NSStackView(views: views)
-        r.orientation = .horizontal
-        r.spacing = 8
-        r.widthAnchor.constraint(equalToConstant: 492).isActive = true
-        return r
-    }
-
     private func refreshProviderVisibility() {
         providerRows.isHidden = settings.engine == .onDevice
-        baseURLRow.isHidden = settings.engine != .openAICompatible
+        baseURLContainer.isHidden = settings.engine != .openAICompatible
         let preset = Self.presets[currentPresetIndex()]
         modelField.placeholderString = preset.model.isEmpty ? settings.engine.defaultModel : preset.model
         modelField.placeholderString = settings.engine.defaultModel
         if settings.engine != .onDevice {
             let stored = TranslationKeychain.read(settings.engine) != nil
             keyStatus.stringValue = stored ? "An API key is saved in the Keychain." : "No API key saved."
-            keyStatus.textColor = stored ? NordTheme.sage : NordTheme.secondaryText
+            keyStatus.textColor = stored ? SettingsStyle.success : SettingsStyle.secondaryText
         }
     }
 
@@ -211,7 +162,7 @@ final class TranslationSettingsSection: NSObject, NSTextFieldDelegate {
         modelField.placeholderString = preset.model.isEmpty ? "model" : preset.model
         keyField.stringValue = ""
         testTask?.cancel()
-        testButton.isEnabled = true
+        testButton.button.isEnabled = true
         refreshProviderVisibility()
         persist()
     }
@@ -226,13 +177,13 @@ final class TranslationSettingsSection: NSObject, NSTextFieldDelegate {
         let local = ["localhost", "127.0.0.1", "::1"].contains(URL(string: base.isEmpty ? engine.defaultBaseURL : base)?.host ?? "")
         guard !key.isEmpty || local else {
             keyStatus.stringValue = TranslationProviderCheck.missingKey
-            keyStatus.textColor = NordTheme.amber
+            keyStatus.textColor = SettingsStyle.warning
             return
         }
         let model = modelField.stringValue.trimmingCharacters(in: .whitespaces)
         let remote = RemoteTranslator(engine: engine, baseURL: base.isEmpty ? engine.defaultBaseURL : base, model: model.isEmpty ? engine.defaultModel : model, apiKey: key)
         testTask?.cancel()
-        testButton.isEnabled = false
+        testButton.button.isEnabled = false
         keyStatus.stringValue = "Testing…"
         keyStatus.textColor = NordTheme.secondaryText
         testTask = Task { @MainActor [weak self] in
@@ -246,9 +197,9 @@ final class TranslationSettingsSection: NSObject, NSTextFieldDelegate {
                 message = TranslationProviderCheck.message(for: error)
             }
             guard let self, !Task.isCancelled, self.settings.engine == engine else { return }
-            self.testButton.isEnabled = true
+            self.testButton.button.isEnabled = true
             self.keyStatus.stringValue = message
-            self.keyStatus.textColor = ok ? NordTheme.sage : NordTheme.amber
+            self.keyStatus.textColor = ok ? SettingsStyle.success : SettingsStyle.warning
         }
     }
 
@@ -256,7 +207,7 @@ final class TranslationSettingsSection: NSObject, NSTextFieldDelegate {
         let ok = TranslationKeychain.write(keyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), for: settings.engine)
         keyField.stringValue = ""
         refreshProviderVisibility()
-        if !ok { keyStatus.stringValue = "Could not save the API key to the Keychain."; keyStatus.textColor = NordTheme.amber }
+        if !ok { keyStatus.stringValue = "Could not save the API key to the Keychain."; keyStatus.textColor = SettingsStyle.warning }
     }
 
     func controlTextDidEndEditing(_ obj: Notification) { changed() }

@@ -8,14 +8,14 @@ final class ShortcutRecorderControl: NSControl {
     var onClear: (() -> Void)?
     private var monitor: Any?
     private(set) var isRecording = false
-    init(shortcut: CaptureShortcut) { self.shortcut = shortcut; super.init(frame: .zero); translatesAutoresizingMaskIntoConstraints = false; widthAnchor.constraint(equalToConstant: 128).isActive = true; heightAnchor.constraint(equalToConstant: 26).isActive = true }
+    init(shortcut: CaptureShortcut) { self.shortcut = shortcut; super.init(frame: .zero); translatesAutoresizingMaskIntoConstraints = false; widthAnchor.constraint(equalToConstant: 128).isActive = true; heightAnchor.constraint(equalToConstant: 28).isActive = true }
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
     deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
     override func draw(_ dirtyRect: NSRect) {
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75), xRadius: 6, yRadius: 6)
-        NSColor.white.withAlphaComponent(0.06).setFill(); path.fill(); (isRecording ? NordTheme.frostCyan : NSColor.white.withAlphaComponent(0.25)).setStroke(); path.lineWidth = 1.5; path.stroke()
+        SettingsStyle.fieldSurface.setFill(); path.fill(); (isRecording ? SettingsStyle.accent : SettingsStyle.fieldBorder.blended(withFraction: 0.15, of: SettingsStyle.primaryText) ?? SettingsStyle.fieldBorder).setStroke(); path.lineWidth = 1.5; path.stroke()
         let title = isRecording ? "Press shortcut…" : (shortcut.enabled && !shortcut.displayString.isEmpty ? shortcut.displayString : "Not set")
-        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: shortcut.enabled || isRecording ? NordTheme.primaryText : NordTheme.secondaryText]
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: shortcut.enabled || isRecording ? SettingsStyle.primaryText : SettingsStyle.secondaryText]
         let size = (title as NSString).size(withAttributes: attrs); (title as NSString).draw(at: CGPoint(x: (bounds.width-size.width)/2, y: (bounds.height-size.height)/2), withAttributes: attrs)
     }
     override func mouseDown(with event: NSEvent) { if !isRecording { startRecording() } }
