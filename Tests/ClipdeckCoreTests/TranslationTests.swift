@@ -141,7 +141,8 @@ final class FakeTranslator: SegmentTranslator, @unchecked Sendable {
     @Test func preservesLayoutOfStandup() async throws {
         let fake = FakeTranslator { segments in segments.map { "T:" + $0 } }
         let out = try await TranslationPipeline.translate(standup, settings: TranslationSettings(), using: fake)
-        #expect(fake.calls.count == 1)
+        // The fake leaves the Chinese in place, so the leftover repair retries twice and then keeps the text.
+        #expect(fake.calls.count == 3)
         let before = standup.components(separatedBy: "\n")
         let after = out.text.components(separatedBy: "\n")
         #expect(before.count == after.count)
@@ -349,8 +350,9 @@ private final class FailingTranslator: SegmentTranslator {
         let t = CountingTranslator()
         let text = "- 重複的一行\n- 重複的一行\n- 另一行"
         let out = try await TranslationPipeline.translate(text, settings: TranslationSettings(), using: t)
-        #expect(t.calls.count == 1)
         #expect(t.calls[0].count == 2)
+        // Later calls are leftover repairs of the untranslated fake output; identical lines stay identical.
+        #expect(t.calls.count == 3)
         let lines = out.text.components(separatedBy: "\n")
         #expect(lines[0] == lines[1])
         #expect(lines[0].hasPrefix("- T:"))
@@ -577,5 +579,71 @@ private final class SnapshotBox: @unchecked Sendable {
         #expect(styles[1].headIndent > styles[1].firstLineHeadIndent)
         #expect(out.string.hasPrefix("•\t"))
         #expect(styles[0].hyphenationFactor == 0)
+    }
+}
+
+private final class ScriptedTranslator: SegmentTranslator, @unchecked Sendable {
+    var calls: [[String]] = []
+    let handler: ([String], Int) throws -> [String]
+    init(_ handler: @escaping ([String], Int) throws -> [String]) { self.handler = handler }
+    func translate(_ segments: [String], from source: String, to target: String) async throws -> [String] {
+        calls.append(segments)
+        return try handler(segments, calls.count)
+    }
+}
+
+@Suite struct LeftoverRepairTests {
+    @Test func slashJoinedChineseIsNotMaskedAsAPath() {
+        let m = TranslationLayout.mask("已移回 Needs Action，並釐清 staging/preview/正式站的資料儲存方式", keepLatin: true)
+        #expect(!m.tokens.contains { $0.contains("正式站") }, "\(m.tokens)")
+        #expect(m.tokens.contains("staging/preview"))
+        let path = TranslationLayout.mask("見 src/app/main.ts", keepLatin: true)
+        #expect(path.tokens.contains("src/app/main.ts"))
+    }
+
+    @Test func leftoverChineseIsRetranslated() async throws {
+        let t = ScriptedTranslator { segments, call in
+            if call == 1 { return segments.map { $0.replacingOccurrences(of: "已移回 ", with: "Moved back to ").replacingOccurrences(of: "，並釐清 ", with: ", and clarified ") } }
+            return segments.map { $0 == "正式站的資料儲存方式" ? "how the official site stores data" : $0 }
+        }
+        let out = try await TranslationPipeline.translate("已移回 Needs Action，並釐清 staging/preview/正式站的資料儲存方式", settings: TranslationSettings(), using: t, direction: ("zh-Hant", "en"))
+        #expect(out.text == "Moved back to Needs Action, and clarified staging/preview/how the official site stores data", "\(out.text)")
+        #expect(t.calls.count == 2)
+        #expect(t.calls[1] == ["正式站的資料儲存方式"])
+    }
+
+    @Test func leftoverEnglishIsRetranslatedWhenTargetIsChinese() async throws {
+        let t = ScriptedTranslator { segments, call in
+            if call == 1 { return segments.map { _ in "請在 Friday 之前 review the draft" } }
+            return segments.map { $0 == "Friday" ? "星期五" : ($0 == "review the draft" ? "審閱草稿" : $0) }
+        }
+        let out = try await TranslationPipeline.translate("Please review the draft before Friday", settings: TranslationSettings(), using: t, direction: ("en", "zh-Hant"))
+        #expect(!out.text.contains("Friday") && !out.text.contains("review"), "\(out.text)")
+        #expect(t.calls.count == 2)
+    }
+
+    @Test func leftoverThatStaysUntranslatedIsKeptAfterTwoRetries() async throws {
+        let t = ScriptedTranslator { segments, call in segments.map { _ in "Moved back, 正式站的資料儲存方式" } }
+        let out = try await TranslationPipeline.translate("已移回，正式站的資料儲存方式", settings: TranslationSettings(), using: t, direction: ("zh-Hant", "en"))
+        #expect(out.text.contains("正式站的資料儲存方式"))
+        #expect(t.calls.count == 3)
+    }
+
+    @Test func failingRetryKeepsCurrentTextAndDoesNotThrow() async throws {
+        struct Boom: Error {}
+        let t = ScriptedTranslator { segments, call in
+            if call == 1 { return segments.map { _ in "Moved back, 正式站的資料儲存方式" } }
+            throw Boom()
+        }
+        let out = try await TranslationPipeline.translate("已移回，正式站的資料儲存方式", settings: TranslationSettings(), using: t, direction: ("zh-Hant", "en"))
+        #expect(out.text.contains("Moved back, 正式站的資料儲存方式"), "\(out.text)")
+        #expect(t.calls.count == 2)
+    }
+
+    @Test func fullyTranslatedOutputIsNotRetried() async throws {
+        let t = ScriptedTranslator { segments, call in segments.map { _ in "Moved back to ⟦0⟧." } }
+        let out = try await TranslationPipeline.translate("已移回 Needs Action", settings: TranslationSettings(), using: t, direction: ("zh-Hant", "en"))
+        #expect(out.text == "Moved back to Needs Action.", "\(out.text)")
+        #expect(t.calls.count == 1, "\(t.calls)")
     }
 }

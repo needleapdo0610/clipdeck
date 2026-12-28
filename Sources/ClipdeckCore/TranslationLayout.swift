@@ -134,7 +134,7 @@ public enum TranslationLayout {
         #"`[^`\n]+`"#,                                                   // inline code
         #"(?:https?://|www\.)[^\s<>\u3000]+"#,                             // URLs
         #"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#,                  // e-mail
-        #"(?<![\w/])(?:~|\.{1,2})?/?(?:[\w.-]+/)+[\w.-]+"#,               // paths
+        #"(?<![A-Za-z0-9_/])(?:~|\.{1,2})?/?(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+"#, // paths (ASCII only, so "staging/preview/正式站" keeps its Chinese translatable)
         #"(?<![\w/])[A-Za-z0-9._-]+#\d+"#,                                  // repo#123
         #"(?<![\w&])#\d+"#,                                                 // #123
         #"\b\p{Lu}[\p{Lu}\p{N}]+-\d+\b"#,                                    // TICKET-123
@@ -144,6 +144,40 @@ public enum TranslationLayout {
         #"\b\w*[A-Za-z]\w*_\w+\b"#,                                        // snake_case identifiers
         #"\b\p{Ll}+\p{Lu}\w*\b"#,                                          // camelCase identifiers
     ]
+
+    /// Ranges of runs still written in the source script after translation: Han when translating into a
+    /// non-Chinese language, Latin words when translating into Chinese. Protected tokens are excluded.
+    public static func leftoverSourceRuns(in text: String, target: String) -> [NSRange] {
+        let ns = text as NSString
+        let full = NSRange(location: 0, length: ns.length)
+        var protectedRanges = IndexSet()
+        for p in protectedPatterns { regex(p).enumerateMatches(in: text, range: full) { m, _, _ in if let m { protectedRanges.insert(integersIn: m.range.location..<NSMaxRange(m.range)) } } }
+        let toChinese = target.hasPrefix("zh")
+        let pattern = toChinese ? #"[A-Za-z][A-Za-z'’-]*(?:[ ]+[A-Za-z][A-Za-z'’-]*)*"# : #"\p{Han}+"#
+        if toChinese {
+            for p in latinKeepPatterns { regex(p).enumerateMatches(in: text, range: full) { m, _, _ in if let m { protectedRanges.insert(integersIn: m.range.location..<NSMaxRange(m.range)) } } }
+        }
+        var out: [NSRange] = []
+        regex(pattern).enumerateMatches(in: text, range: full) { m, _, _ in
+            guard let m else { return }
+            let r = m.range
+            if protectedRanges.intersects(integersIn: r.location..<NSMaxRange(r)) { return }
+            if toChinese {
+                let w = ns.substring(with: r)
+                // Short lowercase fragments and single letters are usually identifiers, not sentences.
+                if w.count < 3 { return }
+            }
+            out.append(r)
+        }
+        return out
+    }
+
+    /// Replaces leftover runs, last first, with their translations.
+    public static func replacing(_ text: String, runs: [NSRange], with replacements: [String]) -> String {
+        let ns = NSMutableString(string: text)
+        for (r, t) in zip(runs, replacements).reversed() { ns.replaceCharacters(in: r, with: t) }
+        return ns as String
+    }
 
     /// Latin words that stay in Latin script when translating into Chinese.
     static let latinKeepPatterns: [String] = [

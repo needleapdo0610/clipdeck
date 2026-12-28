@@ -88,7 +88,36 @@ public enum TranslationPipeline {
             bodies[i] = try await pieceFallback(masked, translator, source, target) ?? lines[i].body
         }
         bodies = bodies.map { TranslationLayout.fixPunctuationSpacing($0, source: source, target: target) }
+        bodies = await repairLeftovers(bodies, lines: lines, masks: masks, translator, source, target)
         return TranslationOutput(text: TranslationLayout.assemble(lines, bodies: bodies), bodies: bodies, lines: lines, source: source, target: target)
+    }
+
+    /// Re-translates source-script runs left in translated lines, at most twice. A run that still fails,
+    /// or whose retry throws, keeps its current text; the document translation itself never fails here.
+    static func repairLeftovers(_ bodies: [String], lines: [TranslationLine], masks: [Int: MaskedText], _ translator: SegmentTranslator, _ source: String, _ target: String) async -> [String] {
+        var bodies = bodies
+        for _ in 0..<2 {
+            var owners: [Int] = []
+            var runs: [String] = []
+            var ranges: [Int: [NSRange]] = [:]
+            for i in bodies.indices where masks[i] != nil {
+                let found = TranslationLayout.leftoverSourceRuns(in: bodies[i], target: target)
+                guard !found.isEmpty else { continue }
+                ranges[i] = found
+                for r in found { owners.append(i); runs.append((bodies[i] as NSString).substring(with: r)) }
+            }
+            guard !runs.isEmpty else { break }
+            guard let results = try? await translator.translate(runs, from: source, to: target), results.count == runs.count else { break }
+            var byLine: [Int: [String]] = [:]
+            for (n, owner) in owners.enumerated() {
+                let result = results[n].trimmingCharacters(in: .whitespacesAndNewlines)
+                // Keep the run when the retry returned nothing or still left source script behind.
+                let stillLeftover = !TranslationLayout.leftoverSourceRuns(in: result, target: target).isEmpty
+                byLine[owner, default: []].append(result.isEmpty || stillLeftover ? runs[n] : result)
+            }
+            for (i, replacements) in byLine { bodies[i] = TranslationLayout.replacing(bodies[i], runs: ranges[i] ?? [], with: replacements) }
+        }
+        return bodies
     }
 
     static func translateEach(_ batch: [String], _ translator: SegmentTranslator, _ source: String, _ target: String) async throws -> [String] {
