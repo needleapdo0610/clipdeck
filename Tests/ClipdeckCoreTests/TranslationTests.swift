@@ -5,14 +5,14 @@ import Testing
 
 let standup = """
 [Yesterday / 昨天完成事項] (12/24)
-- NOTE-15609 [Area] Enhancement list 評估、開票並完成實作
-  - 開票 NOTE-16974～NOTE-16981，共 8 張
-  - 新增 Dashboard tab、Approve／Export 權限名單、Export all、Overview 四張卡片
-  - PR docs#1483、#1486 已 merge 並部署到 staging
+- NOTE-101 [Book Club] Reading list 整理、編號並完成紀錄
+  - 編號 NOTE-102～NOTE-109，共 8 本
+  - 新增 Recipes 分頁、Borrow／Return 名單、Export all、Overview 四張卡片
+  - PR docs#1483、#1486 已 merge 並放到 staging
 - Code review：docs#32
 
 [Today / 今日預定事項] (12/28)
-- NOTE-16461：推進 PR docs#1478 的 review 與 merge
+- NOTE-110：推進 PR docs#1478 的 review 與 merge
 """
 
 @Suite struct TranslationLayoutTests {
@@ -71,21 +71,21 @@ let standup = """
     }
 
     @Test func masksProtectedTokens() {
-        let body = "PR docs#1483、#1486 已 merge，見 https://example.com/a?b=1 與 \u{60}config.json\u{60}，版本 1.4.2，日期 12/24，NOTE-16974，路徑 src/app/main.ts"
+        let body = "PR docs#1483、#1486 已 merge，見 https://example.com/a?b=1 與 \u{60}config.json\u{60}，版本 1.4.2，日期 12/24，NOTE-102，路徑 src/app/main.ts"
         let masked = TranslationLayout.mask(body, keepLatin: false)
-        for token in ["docs#1483", "#1486", "https://example.com/a?b=1", "\u{60}config.json\u{60}", "1.4.2", "12/24", "NOTE-16974", "src/app/main.ts"] {
+        for token in ["docs#1483", "#1486", "https://example.com/a?b=1", "\u{60}config.json\u{60}", "1.4.2", "12/24", "NOTE-102", "src/app/main.ts"] {
             #expect(masked.tokens.contains(token), "\(token) in \(masked.tokens)")
         }
         #expect(TranslationLayout.unmask(masked.text, tokens: masked.tokens) == body)
     }
 
     @Test func keepsLatinWordsOnlyWhenAsked() {
-        let body = "其餘 5 張 Ready on STG，PartnerTier_2026 改讀 Dashboard"
+        let body = "其餘 5 本 Ready on Shelf，ReadingList_2026 改讀 Recipes"
         let kept = TranslationLayout.mask(body, keepLatin: true)
-        #expect(kept.tokens.contains("Ready on STG"))
-        #expect(kept.tokens.contains("Ready on STG"))
-        #expect(kept.tokens.contains("PartnerTier_2026"))
-        #expect(kept.tokens.contains("Dashboard"))
+        #expect(kept.tokens.contains("Ready on Shelf"))
+        #expect(kept.tokens.contains("Ready on Shelf"))
+        #expect(kept.tokens.contains("ReadingList_2026"))
+        #expect(kept.tokens.contains("Recipes"))
         let plain = TranslationLayout.mask("Push the review and merge", keepLatin: false)
         #expect(plain.tokens.isEmpty)
         let english = TranslationLayout.mask("Confirm the new values", keepLatin: true)
@@ -100,9 +100,9 @@ let standup = """
     }
 
     @Test func pieceJoinKeepsTokenOrder() {
-        let masked = TranslationLayout.mask("開票 NOTE-1～NOTE-2，共 8 張", keepLatin: false)
+        let masked = TranslationLayout.mask("編號 NOTE-1～NOTE-2，共 8 本", keepLatin: false)
         let pieces = TranslationLayout.pieces(of: masked.text, tokenCount: masked.tokens.count)
-        #expect(TranslationLayout.join(pieces: pieces, masked: masked.text, tokens: masked.tokens) == "開票 NOTE-1～NOTE-2，共 8 張")
+        #expect(TranslationLayout.join(pieces: pieces, masked: masked.text, tokens: masked.tokens) == "編號 NOTE-1～NOTE-2，共 8 本")
         let reordered = TranslationLayout.join(pieces: ["Tickets ", " to ", ", 8 total"], masked: masked.text, tokens: masked.tokens)
         #expect(reordered == "Tickets NOTE-1 to NOTE-2, 8 total")
     }
@@ -150,7 +150,7 @@ final class FakeTranslator: SegmentTranslator, @unchecked Sendable {
             #expect(a.hasPrefix(bp))
             #expect(b.isEmpty == a.isEmpty)
         }
-        for token in ["NOTE-15609", "NOTE-16974", "NOTE-16981", "docs#1483", "#1486", "docs#32", "12/24", "12/28", "NOTE-16461", "docs#1478"] {
+        for token in ["NOTE-101", "NOTE-102", "NOTE-109", "docs#1483", "#1486", "docs#32", "12/24", "12/28", "NOTE-110", "docs#1478"] {
             #expect(out.text.contains(token), "\(token)")
         }
         #expect(!out.text.contains(TranslationLayout.open))
@@ -160,7 +160,7 @@ final class FakeTranslator: SegmentTranslator, @unchecked Sendable {
         let fake = FakeTranslator { segments in
             segments.map { $0.contains(TranslationLayout.open) ? "translated without tokens" : "piece" }
         }
-        let text = "- 開票 NOTE-1～NOTE-2，共 8 張"
+        let text = "- 編號 NOTE-1～NOTE-2，共 8 本"
         let out = try await TranslationPipeline.translate(text, settings: TranslationSettings(), using: fake)
         #expect(out.text.hasPrefix("- "))
         #expect(out.text.contains("NOTE-1"))

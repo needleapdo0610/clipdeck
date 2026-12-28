@@ -3,10 +3,10 @@ import Testing
 @testable import ClipdeckCore
 
 private let chatSample = """
-Readers 應該還是比較習慣 local units, 但如果只用 Currency Symbol
-EU 的 orders 會看不出來是 NZD / AUD / USD
+Readers 應該還是比較習慣原價, 但如果只用 Currency Symbol
+海外 的訂單會看不出來是 NZD / AUD / USD
 
-剛剛討論過, 所以在 Total 那邊是不是直接顯示 Currency ISO Code + Currency Symbol 會比較好?
+剛剛跟朋友討論, 所以在價格那邊是不是直接顯示 Currency ISO Code + Currency Symbol 會比較好?
 
 Example:
 USD$ 471,123.55
@@ -16,17 +16,17 @@ JPY¥ 160,000,000
 
 private let standupSample = """
 [Yesterday / 昨天完成事項] (12/24)
-- NOTE-15609 [Book Club] Enhancement list 評估、開票並完成實作
-  - 開票 NOTE-16974~16981，共 8 張
-  - 新增 Dashboard tab、Approve / Export 權限名單
-  - PR docs#1483、#1486 已 merge 並部署到 staging
-- NOTE-16972 [Guides] 修復 目錄頁的搜尋選單無法使用
+- NOTE-101 [Book Club] Reading list 整理、編號並完成紀錄
+  - 編號 NOTE-102~109，共 8 本
+  - 新增 Recipes 分頁、Borrow / Return 名單
+  - PR docs#1483、#1486 已 merge 並放到 staging
+- NOTE-103 [Guides] 修復目錄頁的搜尋選單無法使用
   - PR docs#4791 已 merge
-- [Library] 推進 PR books#33 的 review 與 merge
+- [Events] 推進 PR events#33 的 review 與 merge
 
 [Today / 今日預定事項] (12/28)
-- NOTE-15609 [Book Club] 確認 staging 的設定
-- NOTE-16913 跟 owner 確認環境設定
+- NOTE-101 [Book Club] 確認場地的設定
+- NOTE-104 跟主辦人確認場地設定
 """
 
 @Test func codeShotDetectsCode() {
@@ -89,7 +89,7 @@ private let standupSample = """
     #expect(texts.contains("Example:"))
     for amount in ["USD$ 471,123.55", "NZD$ 500,000.00", "JPY¥ 160,000,000"] { #expect(texts.contains(amount)) }
     #expect(texts.first?.hasPrefix("Readers") == true && texts.first?.hasSuffix("Currency Symbol") == true)
-    #expect(texts.count > 1 && texts[1].hasPrefix("EU"))
+    #expect(texts.count > 1 && texts[1].hasPrefix("海外"))
     #expect(rows.filter { $0.text.isEmpty }.count == 2)
     #expect(rows.compactMap(\.lineNumber) == Array(1...9))
     #expect(CodeShotLayout.tidy("a\u{2028}b\u{2029}c\u{0085}d") == ["a", "b", "c", "d"])
@@ -118,8 +118,8 @@ private let standupSample = """
     #expect(bullets.map(\.0) == [1, 2, 2, 2, 1, 2, 1, 1, 1])
     #expect(bullets.allSatisfy { $0.1 == ($0.0 == 1 ? "•" : "◦") })
     guard case .bullet(_, _, let first) = blocks[1] else { Issue.record("expected a bullet"); return }
-    #expect(first == [CodeShotNoteRun(.reference, "NOTE-15609"), CodeShotNoteRun(.text, " "), CodeShotNoteRun(.tag, "Book Club"), CodeShotNoteRun(.text, " Enhancement list 評估、開票並完成實作")])
-    #expect(CodeShotNotes.runs("開票 NOTE-16974~16981，共 8 張").contains(CodeShotNoteRun(.reference, "NOTE-16974~16981")))
+    #expect(first == [CodeShotNoteRun(.reference, "NOTE-101"), CodeShotNoteRun(.text, " "), CodeShotNoteRun(.tag, "Book Club"), CodeShotNoteRun(.text, " Reading list 整理、編號並完成紀錄")])
+    #expect(CodeShotNotes.runs("編號 NOTE-102~109，共 8 本").contains(CodeShotNoteRun(.reference, "NOTE-102~109")))
     let pullRequests = CodeShotNotes.runs("PR docs#1483、#1486 已 merge").filter { $0.kind == .reference }.map(\.text)
     #expect(pullRequests == ["docs#1483、#1486"])
     let ordered = CodeShotNotes.parse("Intro line\n1. first\n2. second")
@@ -158,8 +158,8 @@ private let standupSample = """
 @Test func codeShotSpacingSkipsCJKPunctuation() {
     let thin = "\u{2009}"
     // Letters and digits on both sides still get the thin space.
-    #expect(CodeShotLayout.spaced("新增Dashboard") == "新增" + thin + "Dashboard")
-    #expect(CodeShotLayout.spaced("Dashboard四張") == "Dashboard" + thin + "四張")
+    #expect(CodeShotLayout.spaced("新增Recipes") == "新增" + thin + "Recipes")
+    #expect(CodeShotLayout.spaced("Recipes四張") == "Recipes" + thin + "四張")
     #expect(CodeShotLayout.spaced("2026年") == "2026" + thin + "年")
     // Nothing is inserted next to full-width or CJK punctuation.
     for mark in ["、", "。", "，", "．", "；", "：", "！", "？", "「", "」", "『", "』", "（", "）", "【", "】", "〈", "〉", "《", "》", "～", "・"] {
@@ -169,22 +169,22 @@ private let standupSample = """
         #expect(CodeShotLayout.spaced("中文" + mark + "English") == "中文" + mark + "English", "\(mark)")
     }
     // Spaces that are in the source stay as they are.
-    #expect(CodeShotLayout.spaced("Dashboard、 Overview") == "Dashboard、 Overview")
-    #expect(CodeShotLayout.spaced("新增 Dashboard tab、Approve / Export 權限名單、Export all") == "新增 Dashboard tab、Approve / Export 權限名單、Export all")
+    #expect(CodeShotLayout.spaced("Recipes、 Overview") == "Recipes、 Overview")
+    #expect(CodeShotLayout.spaced("新增 Recipes 分頁、Borrow / Return 名單、Export all") == "新增 Recipes 分頁、Borrow / Return 名單、Export all")
 }
 
 @Test func codeShotHighlightsChainedReferences() {
     func references(_ text: String) -> [String] { CodeShotNotes.runs(text).filter { $0.kind == .reference }.map(\.text) }
-    #expect(references("訂閱 NOTE-16975~16980~16981 已 Done") == ["NOTE-16975~16980~16981"])
-    #expect(references("訂閱 NOTE-16975～16980～16981 已 Done") == ["NOTE-16975～16980～16981"])
-    #expect(references("開票 NOTE-16974~16981，共 8 張") == ["NOTE-16974~16981"])
-    #expect(references("NOTE-16975、16980、16981") == ["NOTE-16975、16980、16981"])
-    #expect(references("NOTE-16975、#16980") == ["NOTE-16975、#16980"])
+    #expect(references("借閱 NOTE-105~102~109 已 Done") == ["NOTE-105~102~109"])
+    #expect(references("借閱 NOTE-105～102～109 已 Done") == ["NOTE-105～102～109"])
+    #expect(references("編號 NOTE-102~109，共 8 本") == ["NOTE-102~109"])
+    #expect(references("NOTE-105、102、109") == ["NOTE-105、102、109"])
+    #expect(references("NOTE-105、#102") == ["NOTE-105、#102"])
     #expect(references("PR docs#1483、#1486 已 merge") == ["docs#1483、#1486"])
     #expect(references("PR docs#1483、 #1486") == ["docs#1483、 #1486"])
     #expect(references("PR docs#1483, #1486 and #1490") == ["docs#1483, #1486", "#1490"])
     #expect(references("#1483, #1486") == ["#1483, #1486"])
     // A comma followed by a plain number is not a reference list.
-    #expect(references("NOTE-16975, 3 items") == ["NOTE-16975"])
-    #expect(references("NOTE-16975~") == ["NOTE-16975"])
+    #expect(references("NOTE-105, 3 items") == ["NOTE-105"])
+    #expect(references("NOTE-105~") == ["NOTE-105"])
 }

@@ -107,7 +107,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
             toggle.font = SettingsStyle.bodyFont
             toggle.state = settings.screenshot[action].enabled ? .on : .off; captureToggles.append(toggle)
             let recorder = ShortcutRecorderControl(shortcut: settings.screenshot[action]); recorders.append(recorder)
-            shots.add(SettingsForm.row(action.title, [recorder, toggle]))
+            shots.add(SettingsForm.row(action.title + ":", [recorder, toggle]))
             recorder.onRecordingStateChanged = { [weak self, weak recorder] recording in
                 guard let self else { return }
                 if recording { self.recorders.filter { $0 !== recorder }.forEach { $0.stopRecording() }; self.translationSection.recorderControl.stopRecording() }
