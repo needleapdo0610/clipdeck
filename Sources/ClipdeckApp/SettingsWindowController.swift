@@ -43,16 +43,73 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    // MARK: Layout helpers
+
+    static let contentWidth: CGFloat = 492
+    static let labelWidth: CGFloat = 150
+    static let controlWidth: CGFloat = 250
+
+    private func formLabel(_ text: String) -> NSTextField {
+        let l = NSTextField(labelWithString: text)
+        l.alignment = .right
+        l.textColor = NordTheme.primaryText
+        l.font = NSFont.systemFont(ofSize: 13)
+        l.widthAnchor.constraint(equalToConstant: Self.labelWidth).isActive = true
+        return l
+    }
+
+    /// One form row: right-aligned label column, then controls on a common leading edge.
+    private func formRow(_ label: String?, _ controls: [NSView], trailing: NSView? = nil) -> NSStackView {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        row.addArrangedSubview(label.map(formLabel) ?? NSView())
+        if label == nil { row.views[0].widthAnchor.constraint(equalToConstant: Self.labelWidth).isActive = true }
+        for c in controls { row.addArrangedSubview(c) }
+        if let trailing {
+            let spacer = NSView()
+            spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+            row.addArrangedSubview(spacer)
+            row.addArrangedSubview(trailing)
+        }
+        row.widthAnchor.constraint(equalToConstant: Self.contentWidth).isActive = true
+        return row
+    }
+
+    /// Full-width content indented to the control column.
+    private func indented(_ view: NSView) -> NSStackView {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.spacing = 10
+        let pad = NSView()
+        pad.widthAnchor.constraint(equalToConstant: Self.labelWidth).isActive = true
+        row.addArrangedSubview(pad)
+        row.addArrangedSubview(view)
+        view.widthAnchor.constraint(equalToConstant: Self.contentWidth - Self.labelWidth - 10).isActive = true
+        row.widthAnchor.constraint(equalToConstant: Self.contentWidth).isActive = true
+        return row
+    }
+
+    private func fullWidth(_ view: NSView) -> NSView {
+        view.widthAnchor.constraint(equalToConstant: Self.contentWidth).isActive = true
+        return view
+    }
+
     private func buildUI() {
         guard let content = window?.contentView else { return }
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 14
-        stack.edgeInsets = NSEdgeInsets(top: 40, left: 24, bottom: 22, right: 24)
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 36, left: 24, bottom: 22, right: 24)
         stack.translatesAutoresizingMaskIntoConstraints = false
         let settingsScroll = NSScrollView()
-        settingsScroll.drawsBackground = false; settingsScroll.hasVerticalScroller = true
+        settingsScroll.drawsBackground = false
+        settingsScroll.hasVerticalScroller = true
+        settingsScroll.autohidesScrollers = false
+        settingsScroll.scrollerStyle = .legacy
+        settingsScroll.verticalScroller = CapsuleScroller()
         settingsScroll.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(settingsScroll); settingsScroll.documentView = stack
         NSLayoutConstraint.activate([
@@ -60,51 +117,44 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
             settingsScroll.leadingAnchor.constraint(equalTo: content.leadingAnchor), settingsScroll.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             stack.widthAnchor.constraint(equalTo: settingsScroll.contentView.widthAnchor)
         ])
+        self.stack = stack
+
+        func section(_ title: String, first: Bool = false) {
+            let h = sectionHeader(title)
+            stack.addArrangedSubview(h)
+            if !first, stack.arrangedSubviews.count >= 2 { stack.setCustomSpacing(26, after: stack.arrangedSubviews[stack.arrangedSubviews.count - 2]) }
+            stack.setCustomSpacing(10, after: h)
+        }
 
         // General
-        stack.addArrangedSubview(sectionHeader("GENERAL"))
-
-        let limitRow = NSStackView()
-        limitRow.orientation = .horizontal
-        limitRow.spacing = 10
-        let limitLbl = NSTextField(labelWithString: "Unpinned history limit:")
-        limitLbl.textColor = NordTheme.primaryText
+        section("GENERAL", first: true)
         let choices = [100, 250, 500, 1000, 2500]
         limitPopup.addItems(withTitles: choices.map { "\($0) clips" })
-        if let idx = choices.firstIndex(of: settings.historyLimit) {
-            limitPopup.selectItem(at: idx)
-        } else {
-            limitPopup.selectItem(at: 2)
-        }
+        limitPopup.selectItem(at: choices.firstIndex(of: settings.historyLimit) ?? 2)
         limitPopup.target = self
         limitPopup.action = #selector(saveChanges)
-        limitRow.addArrangedSubview(limitLbl)
-        limitRow.addArrangedSubview(limitPopup)
-        stack.addArrangedSubview(limitRow)
-
-        let hotkeyLbl = NSTextField(labelWithString: "Global Shortcut:  ⇧⌘V  (Toggle Clipdeck drawer)")
-        hotkeyLbl.font = NordTheme.monoFont(size: 11.5)
-        hotkeyLbl.textColor = NordTheme.frostCyan
-        stack.addArrangedSubview(hotkeyLbl)
-
+        limitPopup.widthAnchor.constraint(equalToConstant: 120).isActive = true
+        stack.addArrangedSubview(formRow("Unpinned history limit:", [limitPopup]))
         for toggle in [maskToggle, plainToggle, loginToggle] {
             toggle.target = self
             toggle.action = #selector(saveChanges)
-            stack.addArrangedSubview(toggle)
+            stack.addArrangedSubview(formRow(nil, [toggle]))
         }
         maskToggle.state = settings.maskSecretsInPreview ? .on : .off
         plainToggle.state = settings.pastePlainTextByDefault ? .on : .off
         loginToggle.state = settings.launchAtLogin ? .on : .off
+        let hotkeyLbl = NSTextField(labelWithString: "Global shortcut:  ⇧⌘V  toggles the Clipdeck drawer")
+        hotkeyLbl.font = NSFont.systemFont(ofSize: 11)
+        hotkeyLbl.textColor = NordTheme.secondaryText
+        stack.addArrangedSubview(formRow(nil, [hotkeyLbl]))
 
-        stack.addArrangedSubview(sectionHeader("SCREENSHOTS & OCR"))
+        // Screenshots
+        section("SCREENSHOTS & OCR")
         for action in CaptureShortcutAction.allCases {
-            let row = NSStackView(); row.orientation = .horizontal; row.spacing = 8
-            let toggle = NSButton(checkboxWithTitle: action.title, target: self, action: #selector(saveChanges))
+            let toggle = NSButton(checkboxWithTitle: "Enabled", target: self, action: #selector(saveChanges))
             toggle.state = settings.screenshot[action].enabled ? .on : .off; captureToggles.append(toggle)
             let recorder = ShortcutRecorderControl(shortcut: settings.screenshot[action]); recorders.append(recorder)
-            let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            row.addArrangedSubview(toggle); row.addArrangedSubview(spacer); row.addArrangedSubview(recorder)
-            stack.addArrangedSubview(row); row.widthAnchor.constraint(equalToConstant: 492).isActive = true
+            stack.addArrangedSubview(formRow(action.title, [recorder], trailing: toggle))
             recorder.onRecordingStateChanged = { [weak self, weak recorder] recording in
                 guard let self else { return }
                 if recording { self.recorders.filter { $0 !== recorder }.forEach { $0.stopRecording() }; self.translationSection.recorderControl.stopRecording() }
@@ -113,25 +163,30 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
             recorder.onKeyRecorded = { [weak self] key, modifiers in self?.record(key: key, modifiers: modifiers, action: action) }
             recorder.onClear = { [weak self] in guard let self else { return }; self.settings.screenshot[action].enabled = false; self.refreshShortcuts(); self.persistShortcuts() }
         }
-        let statusRow = NSStackView(); statusRow.orientation = .horizontal; statusRow.spacing = 8
         shortcutWarning.textColor = NordTheme.amber; shortcutWarning.font = NSFont.systemFont(ofSize: 11)
         shortcutWarning.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        statusRow.addArrangedSubview(shortcutWarning); statusRow.addArrangedSubview(NSButton(title: "Reset Defaults", target: self, action: #selector(resetShortcuts)))
-        stack.addArrangedSubview(statusRow); statusRow.widthAnchor.constraint(equalToConstant: 492).isActive = true
-        let folderRow = NSStackView(); folderRow.orientation = .horizontal; folderRow.spacing = 8
+        stack.addArrangedSubview(formRow(nil, [shortcutWarning], trailing: NSButton(title: "Reset Defaults", target: self, action: #selector(resetShortcuts))))
+
         folderLabel.stringValue = settings.screenshot.saveFolderPath.isEmpty ? "Ask where to save" : settings.screenshot.saveFolderPath
         folderLabel.lineBreakMode = .byTruncatingMiddle; folderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        folderRow.addArrangedSubview(NSTextField(labelWithString: "Save folder:")); folderRow.addArrangedSubview(folderLabel)
-        folderRow.addArrangedSubview(NSButton(title: "Choose…", target: self, action: #selector(chooseFolder)))
-        folderRow.addArrangedSubview(NSButton(title: "Clear", target: self, action: #selector(clearFolder)))
-        stack.addArrangedSubview(folderRow); folderRow.widthAnchor.constraint(equalToConstant: 492).isActive = true
-        let templateRow = NSStackView(); templateRow.orientation = .horizontal; templateRow.spacing = 8
-        templateField.stringValue = settings.screenshot.filenameTemplate; templateField.delegate = self
-        templateRow.addArrangedSubview(NSTextField(labelWithString: "Filename template:")); templateRow.addArrangedSubview(templateField)
-        stack.addArrangedSubview(templateRow); templateRow.widthAnchor.constraint(equalToConstant: 492).isActive = true
-        templatePreview.font = NordTheme.monoFont(size: 10); templatePreview.textColor = NordTheme.secondaryText; stack.addArrangedSubview(templatePreview); updateTemplatePreview()
+        folderLabel.textColor = NordTheme.secondaryText
+        folderLabel.widthAnchor.constraint(equalToConstant: 170).isActive = true
+        stack.addArrangedSubview(formRow("Save folder:", [folderLabel, NSButton(title: "Choose…", target: self, action: #selector(chooseFolder)), NSButton(title: "Clear", target: self, action: #selector(clearFolder))]))
 
+        templateField.stringValue = settings.screenshot.filenameTemplate; templateField.delegate = self
+        templateField.widthAnchor.constraint(equalToConstant: Self.controlWidth).isActive = true
+        stack.addArrangedSubview(formRow("Filename template:", [templateField]))
+        templatePreview.font = NordTheme.monoFont(size: 10.5); templatePreview.textColor = NordTheme.secondaryText
+        templatePreview.lineBreakMode = .byTruncatingMiddle
+        stack.addArrangedSubview(formRow(nil, [templatePreview]))
+        updateTemplatePreview()
+
+        // Translation
+        translationSection.labelColumnWidth = Self.labelWidth
+        translationSection.contentWidth = Self.contentWidth
+        translationSection.controlWidth = Self.controlWidth
         translationSection.addViews(to: stack, header: sectionHeader("TRANSLATION"))
+        if let h = stack.arrangedSubviews.dropLast().last { stack.setCustomSpacing(26, after: h) }
         translationSection.recorderControl.onRecordingStateChanged = { [weak self] recording in
             guard let self else { return }
             if recording { self.recorders.forEach { $0.stopRecording() } }
@@ -139,51 +194,57 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         }
 
         // Accessibility
-        let axBlock = NSStackView()
-        axBlock.orientation = .vertical
-        axBlock.alignment = .leading
-        axBlock.spacing = 6
-        axStatusLabel.font = NordTheme.sansFont(size: 11.5, weight: .semibold)
+        section("ACCESSIBILITY")
+        axStatusLabel.font = NordTheme.sansFont(size: 12, weight: .semibold)
         axStatusLabel.maximumNumberOfLines = 2
         axStatusLabel.lineBreakMode = .byWordWrapping
         axStatusLabel.cell?.wraps = true
-        axStatusLabel.preferredMaxLayoutWidth = 492
         let axHelp = NSTextField(wrappingLabelWithString: "Needed to send ⌘V automatically when you pick a clip. Open System Settings → Privacy & Security → Accessibility (or \"Override System and App Protection\" on newer macOS) and enable Clipdeck.")
         axHelp.font = NordTheme.sansFont(size: 11)
         axHelp.textColor = NordTheme.secondaryText
         axHelp.maximumNumberOfLines = 0
-        axHelp.preferredMaxLayoutWidth = 492
         let axBtn = NSButton(title: "Open Accessibility Settings", target: self, action: #selector(openAccessibility))
-        axBlock.addArrangedSubview(axStatusLabel)
-        axBlock.addArrangedSubview(axHelp)
-        axBlock.addArrangedSubview(axBtn)
-        stack.addArrangedSubview(axBlock)
-        NSLayoutConstraint.activate([
-            axBlock.widthAnchor.constraint(equalToConstant: 492),
-            axStatusLabel.widthAnchor.constraint(equalToConstant: 492),
-            axHelp.widthAnchor.constraint(equalToConstant: 492)
-        ])
+        stack.addArrangedSubview(fullWidth(axStatusLabel))
+        stack.addArrangedSubview(fullWidth(axHelp))
+        stack.addArrangedSubview(axBtn)
         refreshAccessibilityStatus()
         window?.delegate = self
 
-        // Ignored Apps
-        stack.addArrangedSubview(sectionHeader("PRIVACY · IGNORED BUNDLE IDS (ONE PER LINE)"))
+        // Privacy
+        section("PRIVACY · IGNORED BUNDLE IDS (ONE PER LINE)")
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
-        scroll.borderType = .bezelBorder
+        scroll.autohidesScrollers = false
+        scroll.scrollerStyle = .legacy
+        scroll.verticalScroller = CapsuleScroller()
+        scroll.borderType = .noBorder
+        scroll.wantsLayer = true
+        scroll.layer?.cornerRadius = 8
+        scroll.layer?.cornerCurve = .continuous
+        scroll.layer?.borderWidth = 1
+        scroll.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
+        scroll.drawsBackground = true
+        scroll.backgroundColor = NSColor.white.withAlphaComponent(0.04)
         scroll.translatesAutoresizingMaskIntoConstraints = false
         ignoredAppsField.font = NordTheme.monoFont(size: 11)
         ignoredAppsField.string = settings.ignoredBundleIDs.joined(separator: "\n")
+        ignoredAppsField.isVerticallyResizable = true
+        ignoredAppsField.isHorizontallyResizable = false
         ignoredAppsField.autoresizingMask = [.width]
+        ignoredAppsField.textContainer?.widthTracksTextView = true
+        ignoredAppsField.drawsBackground = false
+        ignoredAppsField.textContainerInset = NSSize(width: 6, height: 6)
         scroll.documentView = ignoredAppsField
         stack.addArrangedSubview(scroll)
         NSLayoutConstraint.activate([
-            scroll.widthAnchor.constraint(equalToConstant: 492),
-            scroll.heightAnchor.constraint(equalToConstant: 82)
+            scroll.widthAnchor.constraint(equalToConstant: Self.contentWidth),
+            scroll.heightAnchor.constraint(equalToConstant: 96)
         ])
+        let savePrivacy = NSButton(title: "Save Privacy List", target: self, action: #selector(saveChanges))
+        stack.addArrangedSubview(savePrivacy)
 
-        // Local MCP Server snippet
-        stack.addArrangedSubview(sectionHeader("LOCAL MCP SERVER (CLAUDE CODE / CODEX)"))
+        // MCP
+        section("LOCAL MCP SERVER (CLAUDE CODE / CODEX)")
         let mcpSnippet = """
         { "mcpServers": { "clipdeck": { "command": "/Applications/Clipdeck.app/Contents/MacOS/clipdeck-mcp" } } }
         """
@@ -191,17 +252,12 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         mcpBox.font = NordTheme.monoFont(size: 10.5)
         mcpBox.textColor = NordTheme.secondaryText
         mcpBox.isSelectable = true
-        stack.addArrangedSubview(mcpBox)
-
-        let btnRow = NSStackView()
-        btnRow.orientation = .horizontal
-        btnRow.spacing = 10
-        let copyBtn = NSButton(title: "Copy MCP Config", target: self, action: #selector(copyMCPConfig))
-        let saveBtn = NSButton(title: "Save Privacy List", target: self, action: #selector(saveChanges))
-        btnRow.addArrangedSubview(copyBtn)
-        btnRow.addArrangedSubview(saveBtn)
-        stack.addArrangedSubview(btnRow)
+        mcpBox.maximumNumberOfLines = 0
+        stack.addArrangedSubview(fullWidth(mcpBox))
+        stack.addArrangedSubview(NSButton(title: "Copy MCP Config", target: self, action: #selector(copyMCPConfig)))
     }
+
+    private var stack: NSStackView?
 
     private func sectionHeader(_ title: String) -> NSTextField {
         let lbl = NSTextField(labelWithString: "")
@@ -302,8 +358,17 @@ extension SettingsWindowController {
     /// Review only: renders the settings window content offscreen.
     func renderForReview(dark: Bool, showProvider: Bool) -> NSBitmapImageRep? {
         guard let window, let view = window.contentView else { return nil }
-        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        // The settings window is dark-only; always render its real appearance.
+        window.appearance = NSAppearance(named: .darkAqua)
         if showProvider { translationSection.previewProviderRows(engine: .openAICompatible) }
+        if let stack, let scroll = stack.enclosingScrollView {
+            stack.layoutSubtreeIfNeeded()
+            let fit = stack.fittingSize.height
+            window.setContentSize(NSSize(width: window.frame.width, height: ceil(fit)))
+            view.layoutSubtreeIfNeeded()
+            scroll.contentView.scroll(to: .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
         view.layoutSubtreeIfNeeded()
         let pdf = view.dataWithPDF(inside: view.bounds)
         guard let image = NSImage(data: pdf) else { return nil }

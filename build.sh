@@ -93,19 +93,17 @@ mkdir -p "$ICON_TMP/AppIcon.iconset"
 swift "$ICON_TMP/gen_icon.swift" "$ICON_TMP/AppIcon.iconset"
 iconutil -c icns "$ICON_TMP/AppIcon.iconset" -o "$ICON_TMP/AppIcon.icns"
 
-echo "==> Stopping existing Clipdeck instance (if any)..."
-pkill -x Clipdeck 2>/dev/null || true
-sleep 0.3
+# Assemble and sign in a staging bundle first, so a failed build or signature never touches the installed app.
+STAGE_BUNDLE="$ROOT_DIR/.build/stage/Clipdeck.app"
+echo "==> Assembling $STAGE_BUNDLE..."
+rm -rf "$ROOT_DIR/.build/stage" "$ROOT_DIR/dist"
+mkdir -p "$STAGE_BUNDLE/Contents/MacOS" "$STAGE_BUNDLE/Contents/Resources"
 
-echo "==> Assembling $APP_BUNDLE..."
-rm -rf "$APP_BUNDLE" "$ROOT_DIR/dist"
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+cp "$BUILD_DIR/Clipdeck" "$STAGE_BUNDLE/Contents/MacOS/Clipdeck"
+cp "$BUILD_DIR/clipdeck-mcp" "$STAGE_BUNDLE/Contents/MacOS/clipdeck-mcp"
+cp "$ICON_TMP/AppIcon.icns" "$STAGE_BUNDLE/Contents/Resources/AppIcon.icns"
 
-cp "$BUILD_DIR/Clipdeck" "$APP_BUNDLE/Contents/MacOS/Clipdeck"
-cp "$BUILD_DIR/clipdeck-mcp" "$APP_BUNDLE/Contents/MacOS/clipdeck-mcp"
-cp "$ICON_TMP/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
-
-cat << 'PLIST_EOF' > "$APP_BUNDLE/Contents/Info.plist"
+cat << 'PLIST_EOF' > "$STAGE_BUNDLE/Contents/Info.plist"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -140,6 +138,44 @@ PLIST_EOF
 
 # Ad-hoc by default; set CODESIGN_IDENTITY to a local certificate name for a stable signature.
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
-echo "==> Signing $APP_BUNDLE with identity: $CODESIGN_IDENTITY..."
-codesign --force --deep --sign "$CODESIGN_IDENTITY" --timestamp=none "$APP_BUNDLE"
+echo "==> Signing $STAGE_BUNDLE with identity: $CODESIGN_IDENTITY..."
+codesign --force --deep --sign "$CODESIGN_IDENTITY" --timestamp=none "$STAGE_BUNDLE"
+codesign --verify --deep --strict "$STAGE_BUNDLE"
+
+# Never install an ad-hoc build over the installed app: its signature changes on every build and
+# macOS forgets the Accessibility permission. Set CODESIGN_IDENTITY to a certificate to install.
+if [ "$CODESIGN_IDENTITY" = "-" ] || codesign -dv "$STAGE_BUNDLE" 2>&1 | grep -q "Signature=adhoc"; then
+    mkdir -p "$ROOT_DIR/dist"
+    mv "$STAGE_BUNDLE" "$ROOT_DIR/dist/Clipdeck.app"
+    echo "==> Built ad-hoc dist/Clipdeck.app. Not installed: set CODESIGN_IDENTITY to a signing certificate to install."
+    exit 0
+fi
+
+WAS_RUNNING=0
+if pgrep -x Clipdeck >/dev/null; then WAS_RUNNING=1; fi
+BACKUP="$ROOT_DIR/.build/stage/Clipdeck.backup.app"
+reopen() {
+    # Whatever happened, never leave Clipdeck quit.
+    if [ "$WAS_RUNNING" = "1" ] && ! pgrep -x Clipdeck >/dev/null; then
+        if [ ! -d "$APP_BUNDLE" ] && [ -d "$BACKUP" ]; then mv "$BACKUP" "$APP_BUNDLE"; fi
+        open "$APP_BUNDLE" || true
+    fi
+}
+trap 'reopen; rm -rf "$ICON_TMP"' EXIT
+
+echo "==> Stopping existing Clipdeck instance (if any)..."
+pkill -x Clipdeck 2>/dev/null || true
+sleep 0.3
+rm -rf "$BACKUP"
+if [ -d "$APP_BUNDLE" ]; then mv "$APP_BUNDLE" "$BACKUP"; fi
+if ! mv "$STAGE_BUNDLE" "$APP_BUNDLE"; then
+    echo "Install failed; restoring the previous app." >&2
+    rm -rf "$APP_BUNDLE"
+    if [ -d "$BACKUP" ]; then mv "$BACKUP" "$APP_BUNDLE"; fi
+    exit 1
+fi
+rm -rf "$BACKUP"
+echo "==> Installed $APP_BUNDLE"
+open "$APP_BUNDLE"
+WAS_RUNNING=0
 echo "==> Done: $APP_BUNDLE"

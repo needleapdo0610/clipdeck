@@ -82,12 +82,35 @@ final class SelectionTranslator {
 
     private func perform(_ selection: Selection, in element: AXUIElement, bounds: NSRect?, mouse: NSPoint, settings: TranslationSettings, started: Date, editability: Editability, forceCard: Bool) async {
         do {
-            let result = try await translate(selection, settings: settings)
+            let wantsCard = forceCard || editability != .editable
+            let originalLines = TranslationLayout.split(selection.text)
+            let streamDirection = TranslationDirection.resolve(text: selection.text, languageA: settings.languageA, languageB: settings.languageB)
+            var firstLineAt: TimeInterval?
+            // Streams partial results: the card fills line by line; in-place replacement stays atomic and shows a line count.
+            let onProgress: @Sendable (TranslationProgress) -> Void = { [weak self] snapshot in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if firstLineAt == nil && snapshot.done > 0 {
+                        firstLineAt = Date().timeIntervalSince(started)
+                        NSLog("Clipdeck translation first line after %.2fs", firstLineAt ?? 0)
+                    }
+                    let count = "\(snapshot.done)/\(snapshot.total)"
+                    if wantsCard {
+                        let content = TranslationHUD.CardContent(original: selection.text, translated: snapshot.text, source: streamDirection.source, target: streamDirection.target,
+                                                                 note: nil, canReplace: false, canSwap: false,
+                                                                 translatedLines: snapshot.lines, translatedBodies: snapshot.bodies,
+                                                                 originalLines: originalLines, pending: snapshot.pending, progress: count)
+                        if self.hud.cardIsOpen { self.hud.updateStreamingCard(content) } else { self.hud.showCard(content, selection: bounds, mouse: mouse) }
+                    } else {
+                        self.hud.show("Translating… \(count)", spinning: true, near: mouse, selection: bounds)
+                    }
+                }
+            }
+            let result = try await translate(selection, settings: settings, progress: onProgress)
             guard result.output.text != selection.text else {
                 hud.show("Nothing to translate", spinning: false, near: mouse, selection: bounds, autoHide: 1.6)
                 return
             }
-            let wantsCard = forceCard || editability != .editable
             if !wantsCard {
                 switch await replace(result, in: element, selection: selection) {
                 case .replaced:
@@ -121,9 +144,12 @@ final class SelectionTranslator {
     }
 
     private func cardContent(_ state: CardState) -> TranslationHUD.CardContent {
-        TranslationHUD.CardContent(original: state.selection.text, translated: state.result.output.text,
+        let lines = state.result.output.lines
+        return TranslationHUD.CardContent(original: state.selection.text, translated: state.result.output.text,
                                    source: state.result.output.source, target: state.result.output.target,
-                                   note: state.result.note, canReplace: state.canReplace, canSwap: true)
+                                   note: state.result.note, canReplace: state.canReplace, canSwap: true,
+                                   translatedLines: lines, translatedBodies: state.result.output.bodies,
+                                   originalLines: TranslationLayout.split(state.selection.text), pending: nil, progress: nil)
     }
 
     // MARK: Card actions
@@ -181,7 +207,7 @@ final class SelectionTranslator {
         var note: String?
     }
 
-    private func translate(_ selection: Selection, settings: TranslationSettings) async throws -> Result {
+    private func translate(_ selection: Selection, settings: TranslationSettings, progress: (@Sendable (TranslationProgress) -> Void)? = nil) async throws -> Result {
         var note: String?
         if settings.engine != .onDevice, case let key = TranslationKeychain.read(settings.engine) ?? "", !key.isEmpty || isLocal(settings.effectiveBaseURL) {
             let remote = RemoteTranslator(engine: settings.engine, baseURL: settings.effectiveBaseURL, model: settings.effectiveModel, apiKey: key ?? "")
@@ -199,7 +225,7 @@ final class SelectionTranslator {
         } else if settings.engine != .onDevice {
             note = "No API key for \(settings.engine.title), used on-device translation"
         }
-        let output = try await TranslationPipeline.translate(selection.text, settings: settings, using: OnDeviceTranslator())
+        let output = try await TranslationPipeline.translate(selection.text, settings: settings, using: OnDeviceTranslator(), progress: progress)
         let rich = await styledTranslation(selection, output: output)
         return Result(output: output, rich: rich, note: note)
     }
@@ -553,15 +579,25 @@ final class SelectionTranslator {
 
     // MARK: Debug entry point (no keystrokes): --translate-benchmark translates text and prints timings.
 
+    final class FirstLineClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: TimeInterval = -1
+        var value: TimeInterval { lock.lock(); defer { lock.unlock() }; return stored }
+        func mark(_ t: TimeInterval) { lock.lock(); if stored < 0 { stored = t }; lock.unlock() }
+    }
+
     static func runDebugBenchmark(text: String) async {
         let settings = TranslationSettings.load()
         if #available(macOS 26.0, *) { OnDeviceSessions.shared.prewarm(settings: settings) }
         try? await Task.sleep(nanoseconds: 300_000_000)
         for run in 0..<3 {
             let t0 = Date()
+            let first = FirstLineClock()
             do {
-                let out = try await TranslationPipeline.translate(text, settings: settings, using: OnDeviceTranslator())
-                print(String(format: "run %d %.0f ms %@ -> %@", run, Date().timeIntervalSince(t0) * 1000, out.source, out.target))
+                let out = try await TranslationPipeline.translate(text, settings: settings, using: OnDeviceTranslator(), progress: { snapshot in
+                    if snapshot.done > 0 { first.mark(Date().timeIntervalSince(t0)) }
+                })
+                print(String(format: "run %d first line %.0f ms total %.0f ms %@ -> %@", run, first.value * 1000, Date().timeIntervalSince(t0) * 1000, out.source, out.target))
                 if run == 2 { print(out.text) }
             } catch {
                 print("run \(run) failed: \(error)")

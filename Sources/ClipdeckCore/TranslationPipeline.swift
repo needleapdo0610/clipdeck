@@ -1,8 +1,33 @@
 import Foundation
 
 /// Translates a batch of plain strings from source to target, returning the same count in the same order.
+/// Reports one finished segment: its index in the request and the translated text.
+public typealias SegmentProgress = @Sendable (Int, String) -> Void
+
 public protocol SegmentTranslator: Sendable {
     func translate(_ segments: [String], from source: String, to target: String) async throws -> [String]
+    /// Translates and reports segments as they finish. Translators that answer in one piece just report at the end.
+    func translate(_ segments: [String], from source: String, to target: String, progress: SegmentProgress?) async throws -> [String]
+}
+
+extension SegmentTranslator {
+    public func translate(_ segments: [String], from source: String, to target: String, progress: SegmentProgress?) async throws -> [String] {
+        let out = try await translate(segments, from: source, to: target)
+        if let progress { for (i, s) in out.enumerated() { progress(i, s) } }
+        return out
+    }
+}
+
+/// Progress of a document translation, reported after each line is final.
+public struct TranslationProgress: Sendable {
+    /// Current text of every line body (translated, or the original while pending).
+    public var bodies: [String]
+    public var lines: [TranslationLine]
+    /// True for lines whose translation is still pending.
+    public var pending: [Bool]
+    public var done: Int
+    public var total: Int
+    public var text: String { TranslationLayout.assemble(lines, bodies: bodies) }
 }
 
 public struct TranslationOutput: Sendable {
@@ -16,7 +41,7 @@ public struct TranslationOutput: Sendable {
 
 public enum TranslationPipeline {
     /// Splits, masks, translates all bodies in one batch, validates placeholders and reassembles.
-    public static func translate(_ text: String, settings: TranslationSettings, using translator: SegmentTranslator, direction: (source: String, target: String)? = nil) async throws -> TranslationOutput {
+    public static func translate(_ text: String, settings: TranslationSettings, using translator: SegmentTranslator, direction: (source: String, target: String)? = nil, progress: (@Sendable (TranslationProgress) -> Void)? = nil) async throws -> TranslationOutput {
         let (source, target) = direction ?? TranslationDirection.resolve(text: text, languageA: settings.languageA, languageB: settings.languageB)
         let lines = TranslationLayout.split(text)
         // Latin words embedded in Chinese text are names or terms; keep them. English source text must stay translatable.
@@ -41,7 +66,12 @@ public enum TranslationPipeline {
             if let k = slot[text] { return k }
             slot[text] = unique.count; unique.append(text); return unique.count - 1
         }
-        var translatedUnique = try await translator.translate(unique, from: source, to: target)
+        // Live preview: line bodies by batch position, updated as segments arrive.
+        let batchLines: [Int] = lines.indices.filter { masks[$0] != nil }
+        let live = LivePreview(lines: lines, bodies: bodies, batchLines: batchLines, masks: masks, order: order, source: source, target: target, report: progress)
+        var segmentProgress: SegmentProgress? = nil
+        if progress != nil { segmentProgress = { (index: Int, text: String) in live.segment(index, text) } }
+        var translatedUnique = try await translator.translate(unique, from: source, to: target, progress: segmentProgress)
         if translatedUnique.count != unique.count { translatedUnique = try await translateEach(unique, translator, source, target) }
         let translated = order.map { $0 < translatedUnique.count ? translatedUnique[$0] : "" }
 
@@ -85,5 +115,48 @@ public enum TranslationPipeline {
             translatedPieces[index] = lead + results[n].trimmingCharacters(in: .whitespaces) + String(trail.reversed())
         }
         return TranslationLayout.join(pieces: translatedPieces, masked: masked.text, tokens: masked.tokens)
+    }
+}
+
+/// Collects segment results and turns them into document snapshots. Callbacks may arrive off the main thread.
+final class LivePreview: @unchecked Sendable {
+    private let lock = NSLock()
+    private let lines: [TranslationLine]
+    private var bodies: [String]
+    private let batchLines: [Int]
+    private let masks: [Int: MaskedText]
+    private let order: [Int]
+    private let source: String
+    private let target: String
+    private let report: (@Sendable (TranslationProgress) -> Void)?
+    private var results: [Int: String] = [:]
+
+    init(lines: [TranslationLine], bodies: [String], batchLines: [Int], masks: [Int: MaskedText], order: [Int], source: String, target: String, report: (@Sendable (TranslationProgress) -> Void)?) {
+        self.lines = lines; self.bodies = bodies; self.batchLines = batchLines; self.masks = masks
+        self.order = order; self.source = source; self.target = target; self.report = report
+    }
+
+    func segment(_ uniqueIndex: Int, _ text: String) {
+        guard let report else { return }
+        lock.lock()
+        results[uniqueIndex] = text
+        var current = bodies
+        var pending = [Bool](repeating: false, count: lines.count)
+        var done = 0
+        // Reveal lines in document order: a later line that finished early stays a placeholder
+        // until every line above it is done, so the card fills top to bottom.
+        var inOrder = true
+        for (k, lineIndex) in batchLines.enumerated() where k < order.count {
+            if inOrder, let translated = results[order[k]], let masked = masks[lineIndex], let restored = TranslationLayout.unmask(translated, tokens: masked.tokens) {
+                current[lineIndex] = TranslationLayout.fixPunctuationSpacing(restored, source: source, target: target)
+                done += 1
+            } else {
+                inOrder = false
+                pending[lineIndex] = true
+            }
+        }
+        let snapshot = TranslationProgress(bodies: current, lines: lines, pending: pending, done: done, total: batchLines.count)
+        lock.unlock()
+        report(snapshot)
     }
 }

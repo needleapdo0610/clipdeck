@@ -51,14 +51,18 @@ final class OnDeviceSessions {
 struct OnDeviceTranslator: SegmentTranslator {
 
     func translate(_ segments: [String], from source: String, to target: String) async throws -> [String] {
+        try await translate(segments, from: source, to: target, progress: nil)
+    }
+
+    func translate(_ segments: [String], from source: String, to target: String, progress: SegmentProgress?) async throws -> [String] {
         guard #available(macOS 26.0, *) else { throw TranslationFailure.unavailable }
         guard !segments.isEmpty else { return [] }
-        return try await run(segments, from: source, to: target)
+        return try await run(segments, from: source, to: target, progress: progress)
     }
 
     @available(macOS 26.0, *)
     @MainActor
-    private func run(_ segments: [String], from source: String, to target: String) async throws -> [String] {
+    private func run(_ segments: [String], from source: String, to target: String, progress: SegmentProgress?) async throws -> [String] {
         let store = OnDeviceSessions.shared
         try await store.ensureInstalled(source: source, target: target)
         let session = store.session(source: source, target: target)
@@ -71,6 +75,7 @@ struct OnDeviceTranslator: SegmentTranslator {
             for try await response in session.translate(batch: requests) {
                 if let id = response.clientIdentifier, let i = Int(id), i < out.count {
                     out[i] = response.targetText
+                    progress?(i, response.targetText)
                 }
             }
         } catch let error as TranslationError where TranslationError.notInstalled ~= error {

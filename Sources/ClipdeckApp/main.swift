@@ -20,9 +20,38 @@ if let i = arguments.firstIndex(of: "--translate-benchmark") {
         let translated = (i + 3 < arguments.count ? try? String(contentsOfFile: arguments[i + 3], encoding: .utf8) : nil) ?? sample
         for (name, dark) in [("dark", true), ("light", false)] {
             let hud = TranslationHUD()
-            let content = TranslationHUD.CardContent(original: sample, translated: translated, source: "zh-Hant", target: "en", note: nil, canReplace: true, canSwap: true)
+            let originalLines = TranslationLayout.split(sample)
+            let translatedLines = TranslationLayout.split(translated)
+            var content = TranslationHUD.CardContent(original: sample, translated: translated, source: "zh-Hant", target: "en", note: nil, canReplace: true, canSwap: true)
+            content.originalLines = originalLines
+            content.translatedLines = translatedLines
+            content.translatedBodies = translatedLines.map(\.body)
             if let rep = hud.renderCardForReview(content, dark: dark), let png = rep.representation(using: .png, properties: [:]) {
                 try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("translation-card-\(name).png"))
+            }
+            var readOnly = content
+            readOnly.canReplace = false
+            if let rep = hud.renderCardForReview(readOnly, dark: dark), let png = rep.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("translation-card-readonly-\(name).png"))
+            }
+            // Streaming snapshot: the first 8 translatable lines are done, the rest are muted originals.
+            var streaming = content
+            var bodies = originalLines.map(\.body)
+            var pending = [Bool](repeating: false, count: originalLines.count)
+            var done = 0
+            let total = originalLines.filter { $0.translatable && !$0.body.trimmingCharacters(in: .whitespaces).isEmpty }.count
+            for (i, line) in originalLines.enumerated() {
+                guard line.translatable, !line.body.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+                if done < 8, i < translatedLines.count { bodies[i] = translatedLines[i].body; done += 1 } else { pending[i] = true }
+            }
+            streaming.translatedLines = originalLines
+            streaming.translatedBodies = bodies
+            streaming.pending = pending
+            streaming.progress = "\(done)/\(total)"
+            streaming.canReplace = false
+            streaming.canSwap = false
+            if let rep = hud.renderCardForReview(streaming, dark: dark), let png = rep.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("translation-card-streaming-\(name).png"))
             }
         }
         exit(0)
@@ -37,6 +66,10 @@ if let i = arguments.firstIndex(of: "--render-settings") {
             let controller = SettingsWindowController(settings: ClipdeckSettings.load(), onSettingsChanged: { _ in })
             if let rep = controller.renderForReview(dark: dark, showProvider: true), let png = rep.representation(using: .png, properties: [:]) {
                 try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("settings-translation-\(name).png"))
+            }
+            let onDevice = SettingsWindowController(settings: ClipdeckSettings.load(), onSettingsChanged: { _ in })
+            if let rep = onDevice.renderForReview(dark: dark, showProvider: false), let png = rep.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("settings-ondevice-\(name).png"))
             }
         }
         exit(0)

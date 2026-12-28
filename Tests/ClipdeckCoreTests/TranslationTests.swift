@@ -512,3 +512,70 @@ private final class FailingTranslator: SegmentTranslator {
         #expect(!TranslationProviderCheck.message(for: Odd()).isEmpty)
     }
 }
+
+private final class ReverseProgressTranslator: SegmentTranslator, @unchecked Sendable {
+    func translate(_ segments: [String], from source: String, to target: String) async throws -> [String] {
+        segments.map { "T:" + $0 }
+    }
+    func translate(_ segments: [String], from source: String, to target: String, progress: SegmentProgress?) async throws -> [String] {
+        let out = segments.map { "T:" + $0 }
+        // Finish the last segment first, then the rest from the end.
+        for i in out.indices.reversed() { progress?(i, out[i]) }
+        return out
+    }
+}
+
+private final class SnapshotBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [TranslationProgress] = []
+    func add(_ s: TranslationProgress) { lock.lock(); items.append(s); lock.unlock() }
+    var all: [TranslationProgress] { lock.lock(); defer { lock.unlock() }; return items }
+}
+
+@Suite struct TranslationStreamingTests {
+    @Test func revealsLinesInDocumentOrder() async throws {
+        let box = SnapshotBox()
+        let text = "第一行內容\n第二行內容\n第三行內容"
+        _ = try await TranslationPipeline.translate(text, settings: TranslationSettings(), using: ReverseProgressTranslator(), direction: ("zh-Hant", "en"), progress: { box.add($0) })
+        let snaps = box.all
+        #expect(snaps.count == 3)
+        for snap in snaps {
+            // Once a line is pending, every line after it is pending too.
+            if let firstPending = snap.pending.firstIndex(of: true) {
+                #expect(snap.pending[firstPending...].allSatisfy { $0 })
+            }
+            let revealed = snap.pending.filter { !$0 }.count
+            #expect(snap.done <= revealed)
+        }
+        // The first callback is the last line finishing: nothing is revealed yet.
+        #expect(snaps.first?.done == 0)
+        #expect(snaps.last?.done == 3)
+    }
+
+    @Test func drawerCopyShortcutIsConsumedBeforeTheEditMenu() {
+        // The drawer's local key monitor copies a text selection and swallows the event,
+        // so the Edit menu's Copy item never sees it and cannot copy twice.
+        #expect(TextShortcutRouter.action(keyCode: 8, commandOnly: true, textViewFocused: true, selectionLength: 3) == .copySelection)
+        #expect(TextShortcutRouter.action(keyCode: 8, commandOnly: true, textViewFocused: true, selectionLength: 0) == .existing)
+    }
+}
+
+@Suite struct TranslationCardTypesettingTests {
+    @Test func wrappedBulletsHangUnderTheirText() {
+        let text = "- first item that wraps\n  - nested item that wraps\nplain"
+        let lines = TranslationLayout.split(text)
+        let style = TranslationCardTypesetting.Style(text: .white, muted: .gray, accent: .cyan, tag: .gray)
+        let out = TranslationCardTypesetting.attributed(lines: lines, bodies: lines.map(\.body), style: style)
+        var styles: [NSParagraphStyle] = []
+        out.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: out.length)) { value, _, _ in
+            if let p = value as? NSParagraphStyle { styles.append(p) }
+        }
+        #expect(styles.count == 3)
+        guard styles.count == 3 else { return }
+        #expect(styles[0].headIndent > styles[0].firstLineHeadIndent)
+        #expect(styles[1].firstLineHeadIndent > styles[0].firstLineHeadIndent)
+        #expect(styles[1].headIndent > styles[1].firstLineHeadIndent)
+        #expect(out.string.hasPrefix("•\t"))
+        #expect(styles[0].hyphenationFactor == 0)
+    }
+}

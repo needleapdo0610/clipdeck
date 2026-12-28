@@ -14,6 +14,14 @@ final class TranslationHUD: NSObject {
         var note: String?
         var canReplace: Bool
         var canSwap: Bool
+        /// Structured lines of the translated and original text, for notes typesetting.
+        var translatedLines: [TranslationLine]?
+        var translatedBodies: [String]?
+        var originalLines: [TranslationLine]?
+        /// Lines still waiting for translation while results stream in.
+        var pending: [Bool]?
+        /// "8/18" while streaming.
+        var progress: String?
     }
 
     var onCopy: ((String) -> Void)?
@@ -116,6 +124,13 @@ final class TranslationHUD: NSObject {
         showCard(content, selection: selection, mouse: mouse)
     }
 
+    /// Replaces the streaming content without resetting the original/translation toggle or position.
+    func updateStreamingCard(_ content: CardContent) {
+        guard isCard else { return }
+        self.content = content
+        if let panel { layoutCard(panel) }
+    }
+
     func setCardBusy(_ busy: Bool) {
         guard isCard else { return }
         swapButton.isEnabled = !busy && (content?.canSwap ?? false)
@@ -145,10 +160,22 @@ final class TranslationHUD: NSObject {
         let limit = TranslationCardPlacement.maxSize(screen: screen, maxWidth: Self.cardWidth)
         let shown = showingOriginal ? content.original : content.translated
         let font = NordTheme.sansFont(size: 13)
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 3
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph]
-        textView.textStorage?.setAttributedString(NSAttributedString(string: shown, attributes: attributes))
+        let dark = (panel.effectiveAppearance).bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let style = TranslationCardTypesetting.Style(
+            text: dark ? NSColor(calibratedWhite: 0.93, alpha: 1) : NSColor(calibratedWhite: 0.12, alpha: 1),
+            muted: dark ? NSColor(calibratedWhite: 1, alpha: 0.36) : NSColor(calibratedWhite: 0, alpha: 0.36),
+            accent: dark ? NordTheme.frostCyan : NSColor(calibratedRed: 0.04, green: 0.41, blue: 0.85, alpha: 1),
+            tag: dark ? NSColor(calibratedWhite: 1, alpha: 0.55) : NSColor(calibratedWhite: 0, alpha: 0.5))
+        let attributed: NSAttributedString
+        if showingOriginal, let lines = content.originalLines {
+            attributed = TranslationCardTypesetting.attributed(lines: lines, bodies: lines.map(\.body), style: style)
+        } else if !showingOriginal, let lines = content.translatedLines, let bodies = content.translatedBodies {
+            attributed = TranslationCardTypesetting.attributed(lines: lines, bodies: bodies, pending: content.pending, style: style)
+        } else {
+            let lines = TranslationLayout.split(shown)
+            attributed = TranslationCardTypesetting.attributed(lines: lines, bodies: lines.map(\.body), style: style)
+        }
+        textView.textStorage?.setAttributedString(attributed)
 
         let inset: CGFloat = 16
         let headerHeight: CGFloat = 40
@@ -156,16 +183,29 @@ final class TranslationHUD: NSObject {
         let noteHeight: CGFloat = content.note == nil ? 0 : 20
         // Width follows the longest line, within limits.
         let longest = shown.components(separatedBy: "\n").map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
-        let width = min(limit.width, max(340, ceil(longest) + inset * 2 + 14))
-        textView.frame = NSRect(x: 0, y: 0, width: width - inset * 2, height: 10)
-        textView.textContainer?.containerSize = NSSize(width: width - inset * 2, height: .greatestFiniteMagnitude)
-        textView.layoutManager?.ensureLayout(for: textView.textContainer!)
-        let textHeight = ceil(textView.layoutManager?.usedRect(for: textView.textContainer!).height ?? 20) + 4
+        let width = min(limit.width, max(360, ceil(longest) + inset * 2 + 40))
+        // A legacy scroller takes width from the clip view, so wrap text before it.
+        let scrollerWidth = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+        let fullTextWidth = width - inset * 2
+        func measure(_ textWidth: CGFloat) -> CGFloat {
+            textView.frame = NSRect(x: 0, y: 0, width: textWidth, height: 100000)
+            textView.textContainer?.containerSize = NSSize(width: textWidth, height: .greatestFiniteMagnitude)
+            if let container = textView.textContainer { textView.layoutManager?.ensureLayout(for: container) }
+            return ceil(textView.layoutManager?.usedRect(for: textView.textContainer!).height ?? 20) + 4
+        }
+        var textWidth = fullTextWidth
+        var textHeight = measure(textWidth)
         let maxText = max(40, limit.height - headerHeight - footerHeight - noteHeight)
+        if textHeight > maxText {
+            textWidth = fullTextWidth - scrollerWidth
+            textHeight = measure(textWidth)
+        }
         let bodyHeight = min(textHeight, maxText)
         let height = headerHeight + bodyHeight + noteHeight + footerHeight
 
-        header.stringValue = Self.direction(content.source, content.target) + (showingOriginal ? "  ·  Original" : "")
+        var title = Self.direction(content.source, content.target) + (showingOriginal ? "  ·  Original" : "")
+        if let progress = content.progress { title += "  ·  " + progress }
+        header.stringValue = title
         header.sizeToFit()
         grip.frame = NSRect(x: inset, y: height - headerHeight + 12, width: 10, height: 16)
         header.frame = NSRect(x: inset + 18, y: height - headerHeight + (headerHeight - header.frame.height) / 2 - 2, width: width - 140, height: header.frame.height)
@@ -175,7 +215,7 @@ final class TranslationHUD: NSObject {
         swapButton.toolTip = "Translate the other way"
 
         scroll.frame = NSRect(x: inset, y: footerHeight + noteHeight, width: width - inset * 2, height: bodyHeight)
-        textView.frame = NSRect(x: 0, y: 0, width: width - inset * 2, height: max(bodyHeight, textHeight))
+        textView.frame = NSRect(x: 0, y: 0, width: textWidth, height: max(bodyHeight, textHeight))
         scroll.hasVerticalScroller = textHeight > bodyHeight + 1
 
         noteLabel.stringValue = content.note ?? ""
@@ -184,13 +224,13 @@ final class TranslationHUD: NSObject {
 
         var x = inset
         copyButton.sizeToFit()
-        copyButton.frame = NSRect(x: x, y: 10, width: max(64, copyButton.frame.width + 20), height: 26)
+        copyButton.frame = NSRect(x: x, y: 10, width: 84, height: 26)
         x = copyButton.frame.maxX + 8
         replaceButton.isHidden = !content.canReplace
-        replaceButton.frame = NSRect(x: x, y: 10, width: 76, height: 26)
+        replaceButton.frame = NSRect(x: x, y: 10, width: 84, height: 26)
         originalButton.title = showingOriginal ? "Show translation" : "Show original"
         originalButton.sizeToFit()
-        let ow = originalButton.frame.width + 20
+        let ow: CGFloat = 116
         originalButton.frame = NSRect(x: width - inset - ow, y: 10, width: ow, height: 26)
 
         var frame = TranslationCardPlacement.frame(selection: selection, mouse: mouse, size: NSSize(width: width, height: height), screen: screen)
@@ -290,8 +330,8 @@ final class TranslationHUD: NSObject {
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
         scroll.hasHorizontalScroller = false
-        scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
+        scroll.autohidesScrollers = false
+        scroll.scrollerStyle = .legacy
         scroll.verticalScroller = CapsuleScroller()
 
         noteLabel.font = NordTheme.sansFont(size: 11)
@@ -381,6 +421,7 @@ final class TranslationHUD: NSObject {
         guard let panel, let view = panel.contentView else { return nil }
         panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         view.appearance = panel.appearance
+        layoutCard(panel)
         root.applyColors()
         view.layoutSubtreeIfNeeded()
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
@@ -431,11 +472,13 @@ final class CardRootView: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        effect.material = .popover
+        effect.material = .hudWindow
         effect.blendingMode = .behindWindow
         effect.state = .active
+        effect.appearance = NSAppearance(named: .darkAqua)
         effect.autoresizingMask = [.width, .height]
         addSubview(effect, positioned: .below, relativeTo: nil)
+        wantsLayer = true
     }
     required init?(coder: NSCoder) { nil }
 
@@ -452,8 +495,10 @@ final class CardRootView: NSView {
 
     func applyColors() {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        layer?.backgroundColor = dark ? NSColor(calibratedRed: 0.13, green: 0.15, blue: 0.19, alpha: 0.92).cgColor : NSColor(calibratedWhite: 0.98, alpha: 0.92).cgColor
-        layer?.borderColor = dark ? NSColor.white.withAlphaComponent(0.14).cgColor : NSColor.black.withAlphaComponent(0.10).cgColor
+        // Same smoked surface as the Clipdeck drawer (DesignSystem smokedTint + scrim).
+        effect.isHidden = true
+        layer?.backgroundColor = dark ? NSColor(calibratedRed: 0.062, green: 0.078, blue: 0.106, alpha: 0.98).cgColor : NSColor(calibratedRed: 0.965, green: 0.97, blue: 0.98, alpha: 0.97).cgColor
+        layer?.borderColor = dark ? NSColor.white.withAlphaComponent(0.12).cgColor : NSColor.black.withAlphaComponent(0.10).cgColor
         // A hairline highlight along the top edge.
         layer?.cornerCurve = .continuous
     }
