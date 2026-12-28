@@ -297,3 +297,25 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         NSPasteboard.general.setString(snippet, forType: .string)
     }
 }
+
+extension SettingsWindowController {
+    /// Review only: renders the settings window content offscreen.
+    func renderForReview(dark: Bool, showProvider: Bool) -> NSBitmapImageRep? {
+        guard let window, let view = window.contentView else { return nil }
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        if showProvider { translationSection.previewProviderRows(engine: .openAICompatible) }
+        view.layoutSubtreeIfNeeded()
+        let pdf = view.dataWithPDF(inside: view.bounds)
+        guard let image = NSImage(data: pdf) else { return nil }
+        let scale: CGFloat = 2
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width * scale), pixelsHigh: Int(view.bounds.height * scale), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        rep.size = view.bounds.size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        (dark ? NSColor(calibratedRed: 0.06, green: 0.075, blue: 0.10, alpha: 1) : NSColor(calibratedWhite: 0.96, alpha: 1)).setFill()
+        view.bounds.fill()
+        image.draw(in: view.bounds)
+        NSGraphicsContext.restoreGraphicsState()
+        return rep
+    }
+}

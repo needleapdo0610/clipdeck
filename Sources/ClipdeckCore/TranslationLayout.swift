@@ -154,7 +154,7 @@ public enum TranslationLayout {
     static func regex(_ pattern: String) -> NSRegularExpression { try! NSRegularExpression(pattern: pattern) }
 
     /// Replaces protected tokens with ⟦n⟧ placeholders. `keepLatin` also protects Latin-script words and names.
-    public static func mask(_ body: String, keepLatin: Bool) -> MaskedText {
+    public static func mask(_ body: String, keepLatin: Bool, keepHan: Bool = false) -> MaskedText {
         let ns = body as NSString
         let full = NSRange(location: 0, length: ns.length)
         var taken = IndexSet()
@@ -170,6 +170,10 @@ public enum TranslationLayout {
             maskLatinWords(ns, taken: &taken, ranges: &ranges)
         }
         if keepLatin { ranges = mergeLatinRuns(ranges, in: ns) }
+        if keepHan {
+            // Chinese already in text bound for Chinese stays as written.
+            regex(#"\p{Han}+"#).enumerateMatches(in: body, range: full) { m, _, _ in if let m { take(m.range) } }
+        }
         ranges.sort { $0.location < $1.location }
         var out = ""
         var cursor = 0
@@ -242,6 +246,29 @@ public enum TranslationLayout {
         return [46, 58, 59, 33, 63, 0x3002, 0xFF1A, 0xFF1B, 0xFF01, 0xFF1F, 40, 0xFF08, 91, 0x3010].contains(Int(c))
     }
 
+    static func isHan(_ u: Unicode.Scalar) -> Bool { (0x4E00...0x9FFF).contains(u.value) || (0x3400...0x4DBF).contains(u.value) }
+    static func isLatinLetter(_ u: Unicode.Scalar) -> Bool { (65...90).contains(u.value) || (97...122).contains(u.value) }
+
+    /// True for a bracketed heading whose "A / B" sides are one in the source language and one in the target language.
+    public static func isBilingualHeading(_ body: String, source: String, target: String) -> Bool {
+        let trimmed = body.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("["), let close = trimmed.firstIndex(of: "]") else { return false }
+        let inner = trimmed[trimmed.index(after: trimmed.startIndex)..<close]
+        let parts = inner.components(separatedBy: " / ")
+        guard parts.count == 2 else { return false }
+        func side(_ p: String) -> String? {
+            let han = p.unicodeScalars.contains(where: isHan), latin = p.unicodeScalars.contains(where: isLatinLetter)
+            if han && !latin { return "zh" }
+            if latin && !han { return "latin" }
+            return nil
+        }
+        guard let a = side(parts[0]), let b = side(parts[1]), a != b else { return false }
+        let s = source.hasPrefix("zh") ? "zh" : "latin", t = target.hasPrefix("zh") ? "zh" : "latin"
+        guard s != t else { return false }
+        guard source.hasPrefix("zh") || target.hasPrefix("zh") else { return false }
+        return true
+    }
+
     /// True when the masked text still contains words to translate.
     public static func needsTranslation(_ masked: String) -> Bool {
         var s = masked
@@ -311,7 +338,7 @@ public enum TranslationLayout {
     }
 
     public static func assemble(_ lines: [TranslationLine], bodies: [String]) -> String {
-        precondition(lines.count == bodies.count)
+        guard lines.count == bodies.count else { return lines.map { $0.prefix + $0.body + $0.suffix + $0.ending }.joined() }
         return zip(lines, bodies).map { $0.prefix + $1 + $0.suffix + $0.ending }.joined()
     }
 }

@@ -31,6 +31,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         NSApp.setActivationPolicy(.accessory)
+        installEditMenu()
 
         do {
             store = try DatabaseStore()
@@ -63,6 +64,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         drawer.onEditImage = { [weak self] item in self?.openAnnotationEditor(for: item) }
         drawer.onOCRImage = { [weak self] item in self?.runOCROnItem(item) }
         translator = SelectionTranslator(monitor: monitor)
+        MainActor.assumeIsolated { translator.prewarm() }
         setupStatusItem()
         HotkeyManager.shared.registerDefaultHotkey { [weak self] in
             self?.drawer.toggle()
@@ -180,7 +182,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func captureOCR() { capture(5) }
     private func capture(_ id: UInt32) {
         if id == 6 { codeShotFromSelection(); return }
-        if id == 7 { translator.translateSelection(); return }
+        if id == 7 || id == 8 {
+            MainActor.assumeIsolated { translator.translateSelection(forceCard: id == 8) }
+            return
+        }
         // Keep an open drawer on screen so it is part of the frozen frame and can be captured.
         DispatchQueue.main.async { [weak self] in
             guard let manager = self?.captureManager else { return }
@@ -268,5 +273,28 @@ private struct SelectionClipboard: SelectionPasteboard {
         }
         if !items.isEmpty { board.writeObjects(items) }
         monitor.discardCurrentChange()
+    }
+}
+
+
+extension AppDelegate {
+    /// Accessory apps have no menu bar, but key equivalents such as ⌘V, ⌘C, ⌘X, ⌘A and ⌘Z are dispatched
+    /// through the main menu, so text fields (for example the API key field) need an Edit menu.
+    func installEditMenu() {
+        guard NSApp.mainMenu == nil else { return }
+        let main = NSMenu()
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        main.addItem(editItem)
+        NSApp.mainMenu = main
     }
 }

@@ -16,8 +16,8 @@ public struct TranslationOutput: Sendable {
 
 public enum TranslationPipeline {
     /// Splits, masks, translates all bodies in one batch, validates placeholders and reassembles.
-    public static func translate(_ text: String, settings: TranslationSettings, using translator: SegmentTranslator) async throws -> TranslationOutput {
-        let (source, target) = TranslationDirection.resolve(text: text, languageA: settings.languageA, languageB: settings.languageB)
+    public static func translate(_ text: String, settings: TranslationSettings, using translator: SegmentTranslator, direction: (source: String, target: String)? = nil) async throws -> TranslationOutput {
+        let (source, target) = direction ?? TranslationDirection.resolve(text: text, languageA: settings.languageA, languageB: settings.languageB)
         let lines = TranslationLayout.split(text)
         // Latin words embedded in Chinese text are names or terms; keep them. English source text must stay translatable.
         let keepLatin = source.hasPrefix("zh")
@@ -25,15 +25,25 @@ public enum TranslationPipeline {
         var masks: [Int: MaskedText] = [:]
         var batch: [String] = []
         for (i, line) in lines.enumerated() where line.translatable {
-            let masked = TranslationLayout.mask(line.body, keepLatin: keepLatin)
+            // "[Yesterday / 昨天完成事項]" already names the section in both languages; translating it would duplicate one side.
+            if TranslationLayout.isBilingualHeading(line.body, source: source, target: target) { continue }
+            let masked = TranslationLayout.mask(line.body, keepLatin: keepLatin, keepHan: !keepLatin && target.hasPrefix("zh"))
             guard TranslationLayout.needsTranslation(masked.text) else { continue }
             masks[i] = masked
             batch.append(masked.text)
         }
         guard !batch.isEmpty else { return TranslationOutput(text: text, bodies: bodies, lines: lines, source: source, target: target) }
 
-        var translated = try await translator.translate(batch, from: source, to: target)
-        if translated.count != batch.count { translated = try await translateEach(batch, translator, source, target) }
+        // Identical lines are translated once.
+        var unique: [String] = []
+        var slot: [String: Int] = [:]
+        let order = batch.map { text -> Int in
+            if let k = slot[text] { return k }
+            slot[text] = unique.count; unique.append(text); return unique.count - 1
+        }
+        var translatedUnique = try await translator.translate(unique, from: source, to: target)
+        if translatedUnique.count != unique.count { translatedUnique = try await translateEach(unique, translator, source, target) }
+        let translated = order.map { $0 < translatedUnique.count ? translatedUnique[$0] : "" }
 
         var k = 0
         for i in lines.indices {

@@ -3,70 +3,175 @@ import AppKit
 import ApplicationServices
 import ClipdeckCore
 
-/// Translates the selected text in the frontmost app and replaces it in place.
-
+/// Translates the selected text in the frontmost app: replaces it in place when the target is editable,
+/// otherwise shows the translation in a card next to the selection. Everything runs on the main actor,
+/// and every failure ends in a visible message with the pasteboard restored.
+@MainActor
 final class SelectionTranslator {
     private let monitor: ClipboardMonitor
     private let hud = TranslationHUD()
     private var busy = false
 
-    init(monitor: ClipboardMonitor) { self.monitor = monitor }
+    /// State kept while a card is open, so Replace and Swap can act on the same selection.
+    private struct CardState {
+        var element: AXUIElement
+        var selection: Selection
+        var result: Result
+        var settings: TranslationSettings
+        var bounds: NSRect?
+        var mouse: NSPoint
+        var canReplace: Bool
+    }
+    private var card: CardState?
+
+    init(monitor: ClipboardMonitor) {
+        self.monitor = monitor
+        hud.onCopy = { [weak self] text in self?.copyToPasteboard(text) }
+        hud.onReplace = { [weak self] in self?.replaceFromCard() }
+        hud.onSwap = { [weak self] in self?.swapFromCard() }
+        hud.onClose = { [weak self] in self?.card = nil }
+    }
+
+    /// Warms the on-device sessions for the configured language pair.
+    func prewarm() {
+        guard #available(macOS 26.0, *) else { return }
+        OnDeviceSessions.shared.prewarm(settings: TranslationSettings.load())
+    }
 
     private typealias Snapshot = [[(NSPasteboard.PasteboardType, Data)]]
     private static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 
-    func translateSelection() {
-        guard !busy else { return }
-        let anchor = NSEvent.mouseLocation
+    /// forceCard is set when Option is held with the shortcut: always preview in the card.
+    func translateSelection(forceCard: Bool = false) {
+        let mouse = NSEvent.mouseLocation
+        guard !busy else {
+            // A second press while running is ignored; the running translation keeps its progress visible.
+            if !hud.isVisible { hud.show("Still translating…", spinning: true, near: mouse, autoHide: 1.2) }
+            return
+        }
+        // Show progress before any Accessibility or pasteboard work so the hotkey feels immediate.
+        hud.show("Translating…", spinning: true, near: mouse)
+        card = nil
         guard AXIsProcessTrusted() else {
-            hud.show("Clipdeck needs Accessibility access to translate the selection", spinning: false, near: anchor, autoHide: 3.5)
+            hud.show("Clipdeck needs Accessibility access to translate the selection", spinning: false, near: mouse, autoHide: 3.5)
             return
         }
         guard let element = focusedElement() else {
-            hud.show("No text selected", spinning: false, near: anchor, autoHide: 1.8)
+            hud.show("No text field is focused", spinning: false, near: mouse, autoHide: 1.8)
             return
         }
         if isSecure(element) {
-            hud.show("Translation is disabled in password fields", spinning: false, near: anchor, autoHide: 2.2)
+            hud.show("Translation is disabled in password fields", spinning: false, near: mouse, autoHide: 2.2)
             return
         }
-        guard let selection = readSelection(element) else {
-            hud.show("No text selected", spinning: false, near: anchor, autoHide: 1.8)
+        guard let selection = readSelection(element), !selection.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            hud.show("No text selected", spinning: false, near: mouse, autoHide: 1.8)
             return
         }
         busy = true
-        let point = selectionBounds(element).map { NSPoint(x: $0.midX, y: $0.minY) } ?? anchor
-        hud.show("Translating…", spinning: true, near: point)
+        let bounds = selectionBounds(element)
+        let editability = TranslationEditability.decide(editFacts(element))
+        if let bounds { hud.show("Translating…", spinning: true, near: mouse, selection: bounds) }
         let settings = TranslationSettings.load()
         let started = Date()
         Task { @MainActor in
             defer { self.busy = false }
-            await self.perform(selection, in: element, near: point, settings: settings, started: started)
+            await self.perform(selection, in: element, bounds: bounds, mouse: mouse, settings: settings, started: started, editability: editability, forceCard: forceCard)
         }
     }
 
-    private func perform(_ selection: Selection, in element: AXUIElement, near point: NSPoint, settings: TranslationSettings, started: Date) async {
-                do {
+    private func perform(_ selection: Selection, in element: AXUIElement, bounds: NSRect?, mouse: NSPoint, settings: TranslationSettings, started: Date, editability: Editability, forceCard: Bool) async {
+        do {
             let result = try await translate(selection, settings: settings)
             guard result.output.text != selection.text else {
-                hud.show("Nothing to translate", spinning: false, near: point, autoHide: 1.6)
+                hud.show("Nothing to translate", spinning: false, near: mouse, selection: bounds, autoHide: 1.6)
                 return
             }
-            guard replace(result, in: element, selection: selection) else {
-                hud.show("Could not replace the selection", spinning: false, near: point, autoHide: 2.5)
-                return
+            let wantsCard = forceCard || editability != .editable
+            if !wantsCard {
+                switch await replace(result, in: element, selection: selection) {
+                case .replaced:
+                    NSLog("Clipdeck translated selection in %.2fs", Date().timeIntervalSince(started))
+                    if let note = result.note {
+                        hud.show(note, spinning: false, near: mouse, selection: bounds, autoHide: 2.5)
+                    } else {
+                        hud.hide()
+                    }
+                    return
+                case .unchanged, .failed:
+                    break
+                }
             }
-            NSLog("Clipdeck translated selection in %.2fs", Date().timeIntervalSince(started))
-            if let note = result.note {
-                hud.show(note, spinning: false, near: point, autoHide: 2.5)
-            } else {
-                hud.hide()
-            }
+            // Not editable, unknown, preview requested, or the in-place write did not take: show the card.
+            let canReplace = editability != .readOnly
+            card = CardState(element: element, selection: selection, result: result, settings: settings, bounds: bounds, mouse: mouse, canReplace: canReplace)
+            hud.showCard(cardContent(card!), selection: bounds, mouse: mouse)
+            NSLog("Clipdeck translated selection to card in %.2fs", Date().timeIntervalSince(started))
         } catch TranslationFailure.languagePackMissing(let source, let target) {
             let a = TranslationLanguage.named(source).name, b = TranslationLanguage.named(target).name
-            hud.show("Download the \(a) ↔ \(b) language pack in System Settings › General › Language & Region › Translation Languages", spinning: false, near: point, autoHide: 6)
+            hud.show("Download the \(a) ↔ \(b) language pack in System Settings › General › Language & Region › Translation Languages", spinning: false, near: mouse, selection: bounds, autoHide: 6)
+        } catch TranslationFailure.unavailable {
+            hud.show("On-device translation needs macOS 26 or later", spinning: false, near: mouse, selection: bounds, autoHide: 3)
+        } catch let TranslationFailure.message(text) {
+            hud.show(text, spinning: false, near: mouse, selection: bounds, autoHide: 3)
         } catch {
-            hud.show("Translation failed", spinning: false, near: point, autoHide: 2.5)
+            NSLog("Clipdeck translation failed: \(error.localizedDescription)")
+            hud.show("Translation failed", spinning: false, near: mouse, selection: bounds, autoHide: 2.5)
+        }
+    }
+
+    private func cardContent(_ state: CardState) -> TranslationHUD.CardContent {
+        TranslationHUD.CardContent(original: state.selection.text, translated: state.result.output.text,
+                                   source: state.result.output.source, target: state.result.output.target,
+                                   note: state.result.note, canReplace: state.canReplace, canSwap: true)
+    }
+
+    // MARK: Card actions
+
+    private func copyToPasteboard(_ text: String) {
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.setString(text, forType: .string)
+    }
+
+    private func replaceFromCard() {
+        guard let state = card, state.canReplace else { return }
+        hud.hide()
+        card = nil
+        // Paste on the next turn, after the card has closed.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            Task { @MainActor in
+                switch await self.replace(state.result, in: state.element, selection: state.selection) {
+                case .replaced: break
+                case .unchanged, .failed:
+                    self.copyToPasteboard(state.result.output.text)
+                    self.hud.show("Could not replace the selection. The translation is on the clipboard.", spinning: false, near: state.mouse, selection: state.bounds, autoHide: 3)
+                }
+            }
+        }
+    }
+
+    private func swapFromCard() {
+        guard var state = card, !busy else { return }
+        busy = true
+        hud.setCardBusy(true)
+        var settings = state.settings
+        // Translate the original into the language it was translated from.
+        settings.languageA = state.result.output.target
+        settings.languageB = state.result.output.source
+        let selection = state.selection
+        Task { @MainActor in
+            defer { self.busy = false; self.hud.setCardBusy(false) }
+            do {
+                let output = try await TranslationPipeline.translate(selection.text, settings: settings, using: OnDeviceTranslator(), direction: (source: settings.languageA, target: settings.languageB))
+                guard self.card != nil, self.hud.isCard else { return }
+                state.result = Result(output: output, rich: nil, note: nil)
+                self.card = state
+                self.hud.updateCard(self.cardContent(state))
+            } catch {
+                NSLog("Clipdeck swap translation failed: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -84,19 +189,44 @@ final class SelectionTranslator {
                 let output = try await withTimeout(TranslationProviderAPI.timeout + 1) {
                     try await TranslationPipeline.translate(selection.text, settings: settings, using: remote)
                 }
-                // Rich selections keep their styling through the on-device attributed pass below when possible.
-                if selection.rich == nil { return Result(output: output, rich: nil, note: nil) }
-                if let rich = try? await richTranslation(selection, output: output) { return Result(output: output, rich: rich, note: nil) }
-                return Result(output: output, rich: nil, note: nil)
+                let rich = await styledTranslation(selection, output: output)
+                return Result(output: output, rich: rich, note: nil)
+            } catch let TranslationProviderError.http(status) {
+                note = TranslationOutcomeMessage.providerFallback(status: status)
             } catch {
-                note = "AI provider unavailable, used on-device translation"
+                note = TranslationOutcomeMessage.providerFallback(status: nil)
             }
         } else if settings.engine != .onDevice {
             note = "No API key for \(settings.engine.title), used on-device translation"
         }
         let output = try await TranslationPipeline.translate(selection.text, settings: settings, using: OnDeviceTranslator())
-        let rich = selection.rich == nil ? nil : try? await richTranslation(selection, output: output)
+        let rich = await styledTranslation(selection, output: output)
         return Result(output: output, rich: rich, note: note)
+    }
+
+    /// Runs the attributed pass only when the rich text actually carries styling.
+    private func styledTranslation(_ selection: Selection, output: TranslationOutput) async -> NSAttributedString? {
+        guard let rich = selection.rich, Self.hasStyling(rich) else { return nil }
+        return try? await richTranslation(selection, output: output)
+    }
+
+    /// True when any run differs in font traits, link, underline, strike or background, or fonts differ.
+    static func hasStyling(_ rich: NSAttributedString) -> Bool {
+        guard rich.length > 0 else { return false }
+        var fonts = Set<String>()
+        var styled = false
+        rich.enumerateAttributes(in: NSRange(location: 0, length: rich.length)) { attrs, _, stop in
+            if attrs[.link] != nil || attrs[.backgroundColor] != nil { styled = true }
+            if let u = attrs[.underlineStyle] as? Int, u != 0 { styled = true }
+            if let s = attrs[.strikethroughStyle] as? Int, s != 0 { styled = true }
+            if let font = attrs[.font] as? NSFont {
+                let traits = font.fontDescriptor.symbolicTraits
+                if traits.contains(.bold) || traits.contains(.italic) { styled = true }
+                fonts.insert(font.fontName + String(Double(font.pointSize)))
+            }
+            if styled { stop.pointee = true }
+        }
+        return styled || fonts.count > 1
     }
 
     private func isLocal(_ base: String) -> Bool {
@@ -111,7 +241,7 @@ final class SelectionTranslator {
                 try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
                 throw TranslationProviderError.badResponse("timeout")
             }
-            let first = try await group.next()!
+            guard let first = try await group.next() else { throw TranslationProviderError.badResponse("timeout") }
             group.cancelAll()
             return first
         }
@@ -235,6 +365,7 @@ final class SelectionTranslator {
         return true
     }
 
+
     // MARK: Reading the selection
 
     struct Selection {
@@ -248,15 +379,35 @@ final class SelectionTranslator {
         var focused: CFTypeRef?
         guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &focused) == .success,
               let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
-        return (focused as! AXUIElement)
+        return unsafeBitCast(focused, to: AXUIElement.self)
+    }
+
+    private func stringAttribute(_ element: AXUIElement, _ name: String) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+        return value as? String
     }
 
     private func isSecure(_ element: AXUIElement) -> Bool {
-        var subrole: CFTypeRef?
-        if AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole) == .success, (subrole as? String) == (kAXSecureTextFieldSubrole as String) { return true }
-        var role: CFTypeRef?
-        if AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) == .success, (role as? String) == "AXSecureTextField" { return true }
-        return false
+        if stringAttribute(element, kAXSubroleAttribute) == (kAXSecureTextFieldSubrole as String) { return true }
+        return stringAttribute(element, kAXRoleAttribute) == "AXSecureTextField"
+    }
+
+    private func settable(_ element: AXUIElement, _ attribute: String) -> Bool? {
+        var flag = DarwinBoolean(false)
+        guard AXUIElementIsAttributeSettable(element, attribute as CFString, &flag) == .success else { return nil }
+        return flag.boolValue
+    }
+
+    private func editFacts(_ element: AXUIElement) -> AXEditFacts {
+        var editable: Bool?
+        var value: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, "AXEditable" as CFString, &value) == .success, let n = value as? Bool { editable = n }
+        return AXEditFacts(role: stringAttribute(element, kAXRoleAttribute),
+                           subrole: stringAttribute(element, kAXSubroleAttribute),
+                           selectedTextSettable: settable(element, kAXSelectedTextAttribute),
+                           valueSettable: settable(element, kAXValueAttribute),
+                           editableAttribute: editable)
     }
 
     private func readSelection(_ element: AXUIElement) -> Selection? {
@@ -275,13 +426,23 @@ final class SelectionTranslator {
         return Selection(text: axText, rich: nil, copied: false)
     }
 
+    /// Waits briefly for the shortcut's modifiers to be released, so a held Shift does not turn ⌘C into ⌘⇧C.
+    private func waitForModifierRelease() {
+        _ = ModifierRelease.wait(timeout: 0.25, interval: 0.008,
+                                 flags: { CGEventSource.flagsState(.combinedSessionState).rawValue },
+                                 now: { ProcessInfo.processInfo.systemUptime },
+                                 sleep: { RunLoop.current.run(mode: .default, before: Date().addingTimeInterval($0)) })
+    }
+
     private func copySelection() -> Selection? {
         let board = NSPasteboard.general
         let snapshot = snapshotPasteboard()
+        waitForModifierRelease()
         let count = board.changeCount
         postKey(8, flags: .maskCommand)
         let deadline = Date().addingTimeInterval(0.6)
-        while board.changeCount == count && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+        // Poll the change count; the run loop keeps running so the app stays responsive.
+        while board.changeCount == count && Date() < deadline { RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.004)) }
         guard board.changeCount != count else { return nil }
         monitor.discardCurrentChange()
         let text = board.string(forType: .string)
@@ -293,7 +454,6 @@ final class SelectionTranslator {
         }
         restore(snapshot)
         guard let text, !text.isEmpty else { return nil }
-        // HTML imports often add a trailing newline; compare normalized text.
         if let r = rich, r.string.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .newlines) != text.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .newlines) { rich = nil }
         else if let r = rich, r.string != text {
             let trimmed = NSMutableAttributedString(attributedString: r)
@@ -309,7 +469,7 @@ final class SelectionTranslator {
         var boundsValue: CFTypeRef?
         guard AXUIElementCopyParameterizedAttributeValue(element, kAXBoundsForRangeParameterizedAttribute as CFString, rangeValue, &boundsValue) == .success, let boundsValue, CFGetTypeID(boundsValue) == AXValueGetTypeID() else { return nil }
         var rect = CGRect.zero
-        guard AXValueGetValue(boundsValue as! AXValue, .cgRect, &rect), rect.height > 0 else { return nil }
+        guard AXValueGetValue(unsafeBitCast(boundsValue, to: AXValue.self), .cgRect, &rect), rect.height > 0 else { return nil }
         // Accessibility uses top-left screen coordinates.
         guard let primary = NSScreen.screens.first else { return nil }
         let y = primary.frame.maxY - rect.maxY
@@ -318,23 +478,27 @@ final class SelectionTranslator {
 
     // MARK: Replacing
 
-    private func replace(_ result: Result, in element: AXUIElement, selection: Selection) -> Bool {
-        // Make sure the selection is still the text we translated.
+    enum ReplaceOutcome { case replaced, unchanged, failed }
+
+    private func currentSelection(_ element: AXUIElement) -> String? {
         var value: CFTypeRef?
-        if AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &value) == .success, let now = value as? String, !now.isEmpty, now != selection.text {
-            return false
-        }
-        if result.rich == nil {
-            var settable = DarwinBoolean(false)
-            if AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &settable) == .success, settable.boolValue,
-               AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, result.output.text as CFString) == .success {
-                return true
-            }
-        }
-        return paste(result)
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &value) == .success else { return nil }
+        return value as? String
     }
 
-    private func paste(_ result: Result) -> Bool {
+    private func replace(_ result: Result, in element: AXUIElement, selection: Selection) async -> ReplaceOutcome {
+        if let now = currentSelection(element), !now.isEmpty, now != selection.text { return .failed }
+        if result.rich == nil, settable(element, kAXSelectedTextAttribute) == true,
+           AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, result.output.text as CFString) == .success {
+            // Confirm the write took; some apps report success without changing anything.
+            try? await Task.sleep(nanoseconds: 30_000_000)
+            if let now = currentSelection(element), now == selection.text, !selection.text.isEmpty { return .unchanged }
+            return .replaced
+        }
+        return await paste(result, in: element, selection: selection)
+    }
+
+    private func paste(_ result: Result, in element: AXUIElement, selection: Selection) async -> ReplaceOutcome {
         let board = NSPasteboard.general
         let snapshot = snapshotPasteboard()
         let item = NSPasteboardItem()
@@ -347,13 +511,20 @@ final class SelectionTranslator {
         board.writeObjects([item])
         monitor.discardCurrentChange()
         let written = board.changeCount
+        waitForModifierRelease()
         postKey(9, flags: .maskCommand)
-        // Give the target app time to read the pasteboard before restoring it.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+        // Give the target app time to read the pasteboard, then check whether the selection changed.
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        var outcome = ReplaceOutcome.replaced
+        if let now = currentSelection(element), now == selection.text, result.output.text != selection.text {
+            outcome = .unchanged
+        }
+        let restoreDelay = max(0, 0.6 - 0.25)
+        DispatchQueue.main.asyncAfter(deadline: .now() + restoreDelay) { [weak self] in
             guard let self, board.changeCount == written else { return }
             self.restore(snapshot)
         }
-        return true
+        return outcome
     }
 
     private func postKey(_ key: CGKeyCode, flags: CGEventFlags) {
@@ -378,5 +549,23 @@ final class SelectionTranslator {
         }
         if !items.isEmpty { board.writeObjects(items) }
         monitor.discardCurrentChange()
+    }
+
+    // MARK: Debug entry point (no keystrokes): --translate-benchmark translates text and prints timings.
+
+    static func runDebugBenchmark(text: String) async {
+        let settings = TranslationSettings.load()
+        if #available(macOS 26.0, *) { OnDeviceSessions.shared.prewarm(settings: settings) }
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        for run in 0..<3 {
+            let t0 = Date()
+            do {
+                let out = try await TranslationPipeline.translate(text, settings: settings, using: OnDeviceTranslator())
+                print(String(format: "run %d %.0f ms %@ -> %@", run, Date().timeIntervalSince(t0) * 1000, out.source, out.target))
+                if run == 2 { print(out.text) }
+            } catch {
+                print("run \(run) failed: \(error)")
+            }
+        }
     }
 }

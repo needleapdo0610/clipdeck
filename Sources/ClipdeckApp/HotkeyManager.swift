@@ -57,9 +57,19 @@ public final class HotkeyManager {
     }
     private func registerTranslationHotkey() {
         if let old = refs.removeValue(forKey: 7) { UnregisterEventHotKey(old) }
+        if let old = refs.removeValue(forKey: 8) { UnregisterEventHotKey(old) }
         guard translation.shortcut.enabled else { return }
         if TranslationShortcut.conflicts(translation: translation, screenshots: lastSettings) { NSLog("Clipdeck translation hotkey conflicts with another shortcut"); return }
         register(id: 7, key: translation.shortcut.keyCode, modifiers: translation.shortcut.modifiers)
+        registerPreviewHotkey()
+    }
+    /// Option added to the translation shortcut always shows the translation card (id 8).
+    private func registerPreviewHotkey() {
+        if let old = refs.removeValue(forKey: 8) { UnregisterEventHotKey(old) }
+        guard translation.shortcut.enabled else { return }
+        let option = UInt32(Carbon.optionKey)
+        guard translation.shortcut.modifiers & option == 0 else { return }
+        register(id: 8, key: translation.shortcut.keyCode, modifiers: translation.shortcut.modifiers | option)
     }
     public func unregister() { refs.values.forEach { UnregisterEventHotKey($0) }; refs.removeAll(); if let handler { RemoveEventHandler(handler); self.handler = nil } }
 }

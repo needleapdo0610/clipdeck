@@ -1,72 +1,541 @@
 import AppKit
 import ClipdeckCore
 
-/// Small non-activating status capsule shown near the pointer while translating.
+/// One non-activating panel that starts as a small "Translating…" capsule and grows into the result card.
+/// Every window operation runs on the main actor and ordering out is deferred to the next run-loop turn,
+/// so it never happens inside a WindowManagement transaction.
+@MainActor
+final class TranslationHUD: NSObject {
+    struct CardContent {
+        var original: String
+        var translated: String
+        var source: String
+        var target: String
+        var note: String?
+        var canReplace: Bool
+        var canSwap: Bool
+    }
 
-final class TranslationHUD {
+    var onCopy: ((String) -> Void)?
+    var onReplace: (() -> Void)?
+    var onSwap: (() -> Void)?
+    var onClose: (() -> Void)?
+
     private var panel: NSPanel?
-    private var hideTask: Task<Void, Never>?
-    private let label = NSTextField(labelWithString: "")
-    private let spinner = NSProgressIndicator()
+    private var hideGeneration = 0
+    private var visible = false
+    private var offscreen = false
+    /// Top-left corner chosen by the user by dragging; kept across replacements until the card closes.
+    private var draggedTopLeft: NSPoint?
+    private var hovered = false
+    private(set) var isCard = false
+    private var content: CardContent?
+    private var showingOriginal = false
+    private var selection: CGRect?
+    private var mouse = NSPoint.zero
 
-    func show(_ message: String, spinning: Bool, near point: NSPoint, autoHide: TimeInterval? = nil) {
-        hideTask?.cancel()
-        label.stringValue = message
-        label.font = NordTheme.sansFont(size: 12.5, weight: .medium)
-        label.textColor = NordTheme.primaryText
-        label.sizeToFit()
-        let spinnerWidth: CGFloat = spinning ? 22 : 0
-        let size = NSSize(width: label.frame.width + 28 + spinnerWidth, height: 34)
-        let panel = self.panel ?? makePanel()
-        self.panel = panel
-        let screen = NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main
-        let visible = screen?.visibleFrame ?? .zero
-        var origin = NSPoint(x: point.x + 14, y: point.y - size.height - 18)
-        origin.x = min(max(origin.x, visible.minX + 8), visible.maxX - size.width - 8)
-        origin.y = min(max(origin.y, visible.minY + 8), visible.maxY - size.height - 8)
-        panel.setFrame(NSRect(origin: origin, size: size), display: true)
-        let view = panel.contentView!
-        view.frame = NSRect(origin: .zero, size: size)
-        spinner.frame = NSRect(x: 12, y: 9, width: 16, height: 16)
+    private let capsuleLabel = NSTextField(labelWithString: "")
+    private let spinner = NSProgressIndicator()
+    private let header = NSTextField(labelWithString: "")
+    private let grip = DragGripView()
+    private let swapButton = CardButton(title: "⇄")
+    private let closeButton = CardButton(title: "✕")
+    private let scroll = NSScrollView()
+    private let textView = NSTextView()
+    private let noteLabel = NSTextField(labelWithString: "")
+    private let copyButton = CardButton(title: "Copy")
+    private let replaceButton = CardButton(title: "Replace")
+    private let originalButton = CardButton(title: "Show original")
+    private let root = CardRootView()
+    private var keyMonitor: Any?
+    private var clickMonitor: Any?
+    private var localClickMonitor: Any?
+
+    static let cardWidth: CGFloat = 520
+
+    // MARK: Progress and messages
+
+    func show(_ message: String, spinning: Bool, near point: NSPoint, selection: CGRect? = nil, autoHide: TimeInterval? = nil) {
+        if isCard && visible && spinning && autoHide == nil {
+            // A new translation while the card is open: keep the card and its position, show progress in it.
+            setCardBusy(true)
+            return
+        }
+        hideGeneration += 1
+        isCard = false
+        content = nil
+        self.selection = selection
+        mouse = point
+        let panel = ensurePanel()
+        capsuleLabel.stringValue = message
+        capsuleLabel.isHidden = false
         spinner.isHidden = !spinning
         if spinning { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
-        label.frame.origin = NSPoint(x: 14 + spinnerWidth, y: (size.height - label.frame.height) / 2)
-        panel.alphaValue = 1
-        panel.orderFrontRegardless()
+        setCardViews(hidden: true)
+        capsuleLabel.sizeToFit()
+        let spinnerWidth: CGFloat = spinning ? 22 : 0
+        let width = min(capsuleLabel.frame.width + 28 + spinnerWidth, 560)
+        let size = NSSize(width: width, height: 34)
+        let screen = screenRect(for: selection, mouse: point)
+        let frame = TranslationCardPlacement.frame(selection: selection, mouse: point, size: size, screen: screen)
+        spinner.frame = NSRect(x: 12, y: 9, width: 16, height: 16)
+        capsuleLabel.frame = NSRect(x: 14 + spinnerWidth, y: (size.height - capsuleLabel.frame.height) / 2, width: width - 22 - spinnerWidth, height: capsuleLabel.frame.height)
+        root.corner = size.height / 2
+        present(panel, frame: frame)
         if let autoHide {
-            hideTask = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(autoHide * 1_000_000_000))
-                guard !Task.isCancelled else { return }
-                self?.hide()
+            let generation = hideGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + autoHide) { [weak self] in
+                guard let self, self.hideGeneration == generation else { return }
+                self.hide()
             }
         }
     }
 
-    func hide() {
-        hideTask?.cancel()
-        panel?.orderOut(nil)
+    // MARK: Card
+
+    func showCard(_ content: CardContent, selection: CGRect?, mouse: NSPoint) {
+        hideGeneration += 1
+        isCard = true
+        self.content = content
+        showingOriginal = false
+        self.selection = selection
+        self.mouse = mouse
+        let panel = ensurePanel()
+        capsuleLabel.isHidden = true
+        spinner.stopAnimation(nil)
+        spinner.isHidden = true
+        setCardViews(hidden: false)
+        root.corner = 14
+        layoutCard(panel)
+        installMonitors()
     }
 
-    private func makePanel() -> NSPanel {
-        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.level = .statusBar
+    /// Updates the card text in place, e.g. after swapping languages.
+    func updateCard(_ content: CardContent) {
+        guard isCard else { return }
+        showCard(content, selection: selection, mouse: mouse)
+    }
+
+    func setCardBusy(_ busy: Bool) {
+        guard isCard else { return }
+        swapButton.isEnabled = !busy && (content?.canSwap ?? false)
+        spinner.isHidden = !busy
+        if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        if busy { spinner.frame = NSRect(x: swapButton.frame.minX - 22, y: swapButton.frame.minY + 2, width: 16, height: 16) }
+    }
+
+    func hide() {
+        hideGeneration += 1
+        guard visible, let panel else { removeMonitors(); return }
+        visible = false
+        isCard = false
+        draggedTopLeft = nil
+        removeMonitors()
+        // Order out on the next run-loop turn, never in the middle of a window transaction.
+        DispatchQueue.main.async { [weak panel] in panel?.orderOut(nil) }
+    }
+
+    var isVisible: Bool { visible }
+
+    // MARK: Layout
+
+    private func layoutCard(_ panel: NSPanel) {
+        guard let content else { return }
+        let screen = screenRect(for: selection, mouse: mouse)
+        let limit = TranslationCardPlacement.maxSize(screen: screen, maxWidth: Self.cardWidth)
+        let shown = showingOriginal ? content.original : content.translated
+        let font = NordTheme.sansFont(size: 13)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 3
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph]
+        textView.textStorage?.setAttributedString(NSAttributedString(string: shown, attributes: attributes))
+
+        let inset: CGFloat = 16
+        let headerHeight: CGFloat = 40
+        let footerHeight: CGFloat = 44
+        let noteHeight: CGFloat = content.note == nil ? 0 : 20
+        // Width follows the longest line, within limits.
+        let longest = shown.components(separatedBy: "\n").map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        let width = min(limit.width, max(340, ceil(longest) + inset * 2 + 14))
+        textView.frame = NSRect(x: 0, y: 0, width: width - inset * 2, height: 10)
+        textView.textContainer?.containerSize = NSSize(width: width - inset * 2, height: .greatestFiniteMagnitude)
+        textView.layoutManager?.ensureLayout(for: textView.textContainer!)
+        let textHeight = ceil(textView.layoutManager?.usedRect(for: textView.textContainer!).height ?? 20) + 4
+        let maxText = max(40, limit.height - headerHeight - footerHeight - noteHeight)
+        let bodyHeight = min(textHeight, maxText)
+        let height = headerHeight + bodyHeight + noteHeight + footerHeight
+
+        header.stringValue = Self.direction(content.source, content.target) + (showingOriginal ? "  ·  Original" : "")
+        header.sizeToFit()
+        grip.frame = NSRect(x: inset, y: height - headerHeight + 12, width: 10, height: 16)
+        header.frame = NSRect(x: inset + 18, y: height - headerHeight + (headerHeight - header.frame.height) / 2 - 2, width: width - 140, height: header.frame.height)
+        closeButton.frame = NSRect(x: width - inset - 24, y: height - headerHeight + 7, width: 24, height: 24)
+        swapButton.frame = NSRect(x: width - inset - 54, y: height - headerHeight + 7, width: 26, height: 24)
+        swapButton.isHidden = !content.canSwap
+        swapButton.toolTip = "Translate the other way"
+
+        scroll.frame = NSRect(x: inset, y: footerHeight + noteHeight, width: width - inset * 2, height: bodyHeight)
+        textView.frame = NSRect(x: 0, y: 0, width: width - inset * 2, height: max(bodyHeight, textHeight))
+        scroll.hasVerticalScroller = textHeight > bodyHeight + 1
+
+        noteLabel.stringValue = content.note ?? ""
+        noteLabel.isHidden = content.note == nil
+        noteLabel.frame = NSRect(x: inset, y: footerHeight - 2, width: width - inset * 2, height: 16)
+
+        var x = inset
+        copyButton.sizeToFit()
+        copyButton.frame = NSRect(x: x, y: 10, width: max(64, copyButton.frame.width + 20), height: 26)
+        x = copyButton.frame.maxX + 8
+        replaceButton.isHidden = !content.canReplace
+        replaceButton.frame = NSRect(x: x, y: 10, width: 76, height: 26)
+        originalButton.title = showingOriginal ? "Show translation" : "Show original"
+        originalButton.sizeToFit()
+        let ow = originalButton.frame.width + 20
+        originalButton.frame = NSRect(x: width - inset - ow, y: 10, width: ow, height: 26)
+
+        var frame = TranslationCardPlacement.frame(selection: selection, mouse: mouse, size: NSSize(width: width, height: height), screen: screen)
+        if let topLeft = draggedTopLeft {
+            frame = TranslationCardPlacement.clamp(CGRect(x: topLeft.x, y: topLeft.y - height, width: width, height: height), screens: NSScreen.screens.map(\.visibleFrame))
+        }
+        present(panel, frame: frame)
+        setCardBusy(false)
+    }
+
+    static func direction(_ source: String, _ target: String) -> String {
+        func short(_ code: String) -> String {
+            switch code {
+            case "en": return "EN"
+            case "zh-Hant": return "繁中"
+            case "zh-Hans": return "简中"
+            default: return code.uppercased()
+            }
+        }
+        return "\(short(source)) → \(short(target))"
+    }
+
+    private func screenRect(for selection: CGRect?, mouse: NSPoint) -> CGRect {
+        let screens = NSScreen.screens
+        let frames = screens.map(\.visibleFrame)
+        let chosen = TranslationCardPlacement.screen(for: selection, mouse: mouse, screens: frames)
+        return chosen == .zero ? (NSScreen.main?.visibleFrame ?? .zero) : chosen
+    }
+
+    private func present(_ panel: NSPanel, frame: NSRect) {
+        let animate = visible && panel.frame.size != frame.size
+        if animate {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().setFrame(frame, display: true)
+            }
+        } else {
+            panel.setFrame(frame, display: true)
+        }
+        root.frame = NSRect(origin: .zero, size: frame.size)
+        root.needsDisplay = true
+        root.applyColors()
+        if !visible && !offscreen {
+            visible = true
+            panel.alphaValue = 1
+            panel.orderFrontRegardless()
+        }
+    }
+
+    private func setCardViews(hidden: Bool) {
+        for v in [grip, header, swapButton, closeButton, scroll, noteLabel, copyButton, replaceButton, originalButton] as [NSView] { v.isHidden = hidden }
+    }
+
+    private func ensurePanel() -> NSPanel {
+        if let panel { return panel }
+        let panel = CardPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.level = .floating
+        panel.isMovableByWindowBackground = true
+        panel.delegate = self
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
-        panel.ignoresMouseEvents = true
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        let view = NSView()
-        view.wantsLayer = true
-        view.layer?.backgroundColor = NSColor(calibratedRed: 0.18, green: 0.20, blue: 0.25, alpha: 0.97).cgColor
-        view.layer?.cornerRadius = 17
-        view.layer?.borderWidth = 1
-        view.layer?.borderColor = NordTheme.outerBorder.cgColor
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        root.wantsLayer = true
+        root.layer?.cornerCurve = .continuous
+        root.layer?.borderWidth = 1
+        root.layer?.masksToBounds = true
+
+        capsuleLabel.font = NordTheme.sansFont(size: 12.5, weight: .medium)
+        capsuleLabel.lineBreakMode = .byTruncatingTail
         spinner.style = .spinning
         spinner.controlSize = .small
         spinner.isDisplayedWhenStopped = false
-        view.addSubview(spinner)
-        view.addSubview(label)
-        panel.contentView = view
+
+        header.font = NordTheme.sansFont(size: 11.5, weight: .semibold)
+        header.toolTip = "Drag to move"
+        swapButton.image = NSImage(systemSymbolName: "arrow.left.arrow.right", accessibilityDescription: "Swap languages")
+        swapButton.imagePosition = .imageOnly
+        closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close")
+        closeButton.imagePosition = .imageOnly
+        root.onHover = { [weak self] inside in self?.hovered = inside }
+        header.textColor = .secondaryLabelColor
+
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.drawsBackground = false
+        textView.textContainerInset = .zero
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        scroll.documentView = textView
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.verticalScroller = CapsuleScroller()
+
+        noteLabel.font = NordTheme.sansFont(size: 11)
+        noteLabel.textColor = .secondaryLabelColor
+        noteLabel.lineBreakMode = .byTruncatingTail
+
+        copyButton.target = self; copyButton.action = #selector(copyTapped); copyButton.prominent = true
+        replaceButton.target = self; replaceButton.action = #selector(replaceTapped)
+        originalButton.target = self; originalButton.action = #selector(originalTapped)
+        swapButton.target = self; swapButton.action = #selector(swapTapped)
+        closeButton.target = self; closeButton.action = #selector(closeTapped)
+
+        for v in [capsuleLabel, spinner, grip, header, swapButton, closeButton, scroll, noteLabel, copyButton, replaceButton, originalButton] as [NSView] { root.addSubview(v) }
+        panel.contentView = root
+        self.panel = panel
         return panel
     }
+
+    // MARK: Actions
+
+    @objc private func copyTapped() {
+        guard let content else { return }
+        onCopy?(showingOriginal ? content.original : content.translated)
+        copyButton.title = "Copied"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.copyButton.title = "Copy" }
+    }
+
+    @objc private func replaceTapped() { onReplace?() }
+    @objc private func originalTapped() {
+        showingOriginal.toggle()
+        if let panel { layoutCard(panel) }
+    }
+    @objc private func swapTapped() { onSwap?() }
+    @objc private func closeTapped() { hide(); onClose?() }
+
+    /// Copies the shown text when the card is key and the user presses ⌘C with no text selected inside it.
+    func copyFromKeyboard() -> Bool {
+        guard isCard, visible, let content else { return false }
+        if textView.selectedRange().length > 0 { return false }
+        onCopy?(showingOriginal ? content.original : content.translated)
+        return true
+    }
+
+    private func installMonitors() {
+        removeMonitors()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.isCard else { return event }
+            if event.keyCode == 53 {
+                let key = self.panel?.isKeyWindow == true
+                if TranslationCardDismissal.closes(on: .escape, cardIsKey: key, pointerOverCard: self.pointerOverCard) {
+                    self.hide(); self.onClose?(); return nil
+                }
+                return event
+            }
+            if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "c", self.panel?.isKeyWindow == true, self.copyFromKeyboard() { return nil }
+            return event
+        }
+        // Esc while another app is active reaches this global monitor; it closes the card only while the pointer is over it.
+        clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.isCard, event.keyCode == 53 else { return }
+            let key = self.panel?.isKeyWindow == true
+            if TranslationCardDismissal.closes(on: .escape, cardIsKey: key, pointerOverCard: self.pointerOverCard) {
+                self.hide(); self.onClose?()
+            }
+        }
+    }
+
+    private var pointerOverCard: Bool {
+        guard let panel, visible else { return false }
+        return hovered || panel.frame.contains(NSEvent.mouseLocation)
+    }
+
+    /// Called by the translator when a result message should not replace an open card silently.
+    var cardIsOpen: Bool { isCard && visible }
+
+    private func removeMonitors() {
+        for m in [keyMonitor, clickMonitor, localClickMonitor].compactMap({ $0 }) { NSEvent.removeMonitor(m) }
+        keyMonitor = nil; clickMonitor = nil; localClickMonitor = nil
+    }
+
+    // MARK: Offscreen rendering for review
+
+    /// Renders the card into a bitmap without showing it on screen.
+    func renderCardForReview(_ content: CardContent, dark: Bool) -> NSBitmapImageRep? {
+        offscreen = true
+        showCard(content, selection: nil, mouse: NSPoint(x: 400, y: 400))
+        guard let panel, let view = panel.contentView else { return nil }
+        panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        view.appearance = panel.appearance
+        root.applyColors()
+        view.layoutSubtreeIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        hide()
+        return rep
+    }
+}
+
+extension TranslationHUD: NSWindowDelegate {
+    public func windowDidMove(_ notification: Notification) {
+        guard isCard, visible, let panel, !offscreen else { return }
+        let clamped = TranslationCardPlacement.clamp(panel.frame, screens: NSScreen.screens.map(\.visibleFrame))
+        if clamped.origin != panel.frame.origin { panel.setFrameOrigin(clamped.origin) }
+        draggedTopLeft = NSPoint(x: clamped.minX, y: clamped.maxY)
+    }
+
+    public func windowWillClose(_ notification: Notification) {}
+}
+
+extension TranslationHUD {
+    /// Forgets the dragged position, e.g. when the card is closed.
+    func resetDraggedPosition() { draggedTopLeft = nil }
+}
+
+/// Borderless panel that may become key (for selecting text) without activating Clipdeck.
+final class CardPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+final class CardRootView: NSView {
+    var corner: CGFloat = 17 { didSet { layer?.cornerRadius = corner } }
+    var onHover: ((Bool) -> Void)?
+    private var hoverTracking: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTracking { removeTrackingArea(hoverTracking) }
+        let t = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(t)
+        hoverTracking = t
+    }
+    override func mouseEntered(with event: NSEvent) { onHover?(true) }
+    override func mouseExited(with event: NSEvent) { onHover?(false) }
+    override var mouseDownCanMoveWindow: Bool { true }
+    private let effect = NSVisualEffectView()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        effect.material = .popover
+        effect.blendingMode = .behindWindow
+        effect.state = .active
+        effect.autoresizingMask = [.width, .height]
+        addSubview(effect, positioned: .below, relativeTo: nil)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        effect.frame = bounds
+        layer?.cornerRadius = corner
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    func applyColors() {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        layer?.backgroundColor = dark ? NSColor(calibratedRed: 0.13, green: 0.15, blue: 0.19, alpha: 0.92).cgColor : NSColor(calibratedWhite: 0.98, alpha: 0.92).cgColor
+        layer?.borderColor = dark ? NSColor.white.withAlphaComponent(0.14).cgColor : NSColor.black.withAlphaComponent(0.10).cgColor
+        // A hairline highlight along the top edge.
+        layer?.cornerCurve = .continuous
+    }
+}
+
+/// Small rounded button used in the translation card.
+final class CardButton: NSButton {
+    var prominent = false { didSet { needsDisplay = true } }
+    private var hovering = false { didSet { needsDisplay = true } }
+    private var tracking: NSTrackingArea?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        isBordered = false
+        setButtonType(.momentaryChange)
+        font = NordTheme.sansFont(size: 12, weight: .medium)
+    }
+    convenience init(title: String) {
+        self.init(frame: .zero)
+        self.title = title
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let t = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(t)
+        tracking = t
+    }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: bounds.height / 2, yRadius: bounds.height / 2)
+        let base: CGFloat = prominent ? 0.16 : 0.07
+        let alpha = base + (hovering ? 0.06 : 0) + (isHighlighted ? 0.06 : 0)
+        (dark ? NSColor.white : NSColor.black).withAlphaComponent(isEnabled ? alpha : alpha * 0.5).setFill()
+        path.fill()
+        (dark ? NSColor.white : NSColor.black).withAlphaComponent(0.10).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+        let color = (dark ? NSColor.white : NSColor.black).withAlphaComponent(isEnabled ? 0.88 : 0.4)
+        if imagePosition == .imageOnly, let image {
+            let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold).applying(.init(paletteColors: [color]))
+            let symbol = image.withSymbolConfiguration(config) ?? image
+            let size = symbol.size
+            symbol.draw(in: NSRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2, width: size.width, height: size.height))
+            return
+        }
+        let attrs: [NSAttributedString.Key: Any] = [.font: font ?? NSFont.systemFont(ofSize: 12), .foregroundColor: color]
+        let size = (title as NSString).size(withAttributes: attrs)
+        (title as NSString).draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2), withAttributes: attrs)
+    }
+}
+
+/// Thin trackless capsule knob.
+final class CapsuleScroller: NSScroller {
+    override class var isCompatibleWithOverlayScrollers: Bool { true }
+    override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {}
+    override func drawKnob() {
+        let r = rect(for: .knob).insetBy(dx: 3, dy: 2)
+        guard r.width > 0, r.height > 0 else { return }
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        (dark ? NSColor.white : NSColor.black).withAlphaComponent(0.28).setFill()
+        NSBezierPath(roundedRect: r, xRadius: r.width / 2, yRadius: r.width / 2).fill()
+    }
+}
+
+/// Six-dot drag handle shown in the card header.
+final class DragGripView: NSView {
+    override var mouseDownCanMoveWindow: Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        (dark ? NSColor.white : NSColor.black).withAlphaComponent(0.32).setFill()
+        for col in 0..<2 {
+            for row in 0..<3 {
+                let x = CGFloat(col) * 6 + 1, y = CGFloat(row) * 6 + 1
+                NSBezierPath(ovalIn: NSRect(x: x, y: y, width: 3, height: 3)).fill()
+            }
+        }
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

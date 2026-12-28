@@ -16,6 +16,8 @@ final class TranslationSettingsSection: NSObject, NSTextFieldDelegate {
     private let recorder: ShortcutRecorderControl
     private let warning = NSTextField(labelWithString: "")
     private let providerRows = NSStackView()
+    private let testButton = NSButton(title: "Test", target: nil, action: nil)
+    private var testTask: Task<Void, Never>?
     private let baseURLRow = NSStackView()
 
     init(onShortcutChanged: @escaping () -> Void) {
@@ -26,7 +28,7 @@ final class TranslationSettingsSection: NSObject, NSTextFieldDelegate {
 
     func addViews(to stack: NSStackView, header: NSTextField) {
         stack.addArrangedSubview(header)
-        let note = NSTextField(wrappingLabelWithString: "Select text in any app and press the shortcut to replace it with its translation. The direction is detected automatically, and line breaks, bullets and indentation are kept.")
+        let note = NSTextField(wrappingLabelWithString: "Select text in any app and press the shortcut to replace it with its translation. Text that is not editable is shown in a card instead; hold ⌥ with the shortcut to always show the card. The direction is detected automatically, and line breaks, bullets and indentation are kept.")
         note.font = NSFont.systemFont(ofSize: 11)
         note.textColor = NordTheme.secondaryText
         stack.addArrangedSubview(note)
@@ -77,7 +79,9 @@ final class TranslationSettingsSection: NSObject, NSTextFieldDelegate {
         providerRows.addArrangedSubview(row([label("Model:"), modelField]))
         keyField.placeholderString = "Stored in Keychain"
         let saveKey = NSButton(title: "Save Key", target: self, action: #selector(saveKey))
-        providerRows.addArrangedSubview(row([label("API key:"), keyField, saveKey]))
+        testButton.target = self
+        testButton.action = #selector(testProvider)
+        providerRows.addArrangedSubview(row([label("API key:"), keyField, saveKey, testButton]))
         keyStatus.font = NSFont.systemFont(ofSize: 11)
         keyStatus.textColor = NordTheme.secondaryText
         providerRows.addArrangedSubview(keyStatus)
@@ -138,8 +142,46 @@ final class TranslationSettingsSection: NSObject, NSTextFieldDelegate {
         modelField.stringValue = ""
         baseURLField.stringValue = ""
         keyField.stringValue = ""
+        testTask?.cancel()
+        testButton.isEnabled = true
         refreshProviderVisibility()
         persist()
+    }
+
+    /// Checks the key with one tiny request and shows the result inline. Never throws or crashes.
+    @objc private func testProvider() {
+        let engine = settings.engine
+        guard engine != .onDevice else { return }
+        let typed = keyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = typed.isEmpty ? (TranslationKeychain.read(engine) ?? "") : typed
+        let base = baseURLField.stringValue.trimmingCharacters(in: .whitespaces)
+        let local = ["localhost", "127.0.0.1", "::1"].contains(URL(string: base.isEmpty ? engine.defaultBaseURL : base)?.host ?? "")
+        guard !key.isEmpty || local else {
+            keyStatus.stringValue = TranslationProviderCheck.missingKey
+            keyStatus.textColor = NordTheme.amber
+            return
+        }
+        let model = modelField.stringValue.trimmingCharacters(in: .whitespaces)
+        let remote = RemoteTranslator(engine: engine, baseURL: base.isEmpty ? engine.defaultBaseURL : base, model: model.isEmpty ? engine.defaultModel : model, apiKey: key)
+        testTask?.cancel()
+        testButton.isEnabled = false
+        keyStatus.stringValue = "Testing…"
+        keyStatus.textColor = NordTheme.secondaryText
+        testTask = Task { @MainActor [weak self] in
+            var message: String
+            var ok = false
+            do {
+                let result = try await remote.translate(["Hello"], from: "en", to: "zh-Hant")
+                ok = result.count == 1
+                message = ok ? TranslationProviderCheck.success : TranslationProviderCheck.message(for: TranslationProviderError.countMismatch)
+            } catch {
+                message = TranslationProviderCheck.message(for: error)
+            }
+            guard let self, !Task.isCancelled, self.settings.engine == engine else { return }
+            self.testButton.isEnabled = true
+            self.keyStatus.stringValue = message
+            self.keyStatus.textColor = ok ? NordTheme.sage : NordTheme.amber
+        }
     }
 
     @objc private func saveKey() {
@@ -161,5 +203,14 @@ final class TranslationSettingsSection: NSObject, NSTextFieldDelegate {
         case .invalid(let reason): warning.stringValue = reason
         case .conflict(let name): warning.stringValue = "Conflicts with \(name)"
         }
+    }
+}
+
+extension TranslationSettingsSection {
+    /// Review only: shows the provider rows for the given engine without saving anything.
+    func previewProviderRows(engine: TranslationEngine) {
+        settings.engine = engine
+        enginePopup.selectItem(at: TranslationEngine.allCases.firstIndex(of: engine) ?? 0)
+        refreshProviderVisibility()
     }
 }

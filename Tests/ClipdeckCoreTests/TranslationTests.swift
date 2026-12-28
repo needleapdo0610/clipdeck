@@ -310,3 +310,205 @@ final class MockURLProtocol: URLProtocol {
         }
     }
 }
+
+// MARK: - Hardening and speed
+
+private final class CountingTranslator: SegmentTranslator, @unchecked Sendable {
+    var calls: [[String]] = []
+    func translate(_ segments: [String], from source: String, to target: String) async throws -> [String] {
+        calls.append(segments)
+        return segments.map { "T:" + $0 }
+    }
+}
+
+private final class FailingTranslator: SegmentTranslator {
+    struct Boom: Error {}
+    func translate(_ segments: [String], from source: String, to target: String) async throws -> [String] {
+        throw Boom()
+    }
+}
+
+@Suite struct TranslationHardeningTests {
+    @Test func bilingualHeadingIsKept() {
+        #expect(TranslationLayout.isBilingualHeading("[Yesterday / 昨天完成事項] (12/24)", source: "zh-Hant", target: "en"))
+        #expect(TranslationLayout.isBilingualHeading("[Today / 今日預定事項] (12/28)", source: "en", target: "zh-Hant"))
+        #expect(!TranslationLayout.isBilingualHeading("[Yesterday / Done yesterday]", source: "zh-Hant", target: "en"))
+        #expect(!TranslationLayout.isBilingualHeading("- item / 項目", source: "zh-Hant", target: "en"))
+        #expect(!TranslationLayout.isBilingualHeading("[Yesterday / 昨天完成事項]", source: "en", target: "fr"))
+    }
+
+    @Test func bilingualHeadingSurvivesPipeline() async throws {
+        let t = CountingTranslator()
+        let out = try await TranslationPipeline.translate(standup, settings: TranslationSettings(), using: t)
+        #expect(out.text.contains("[Yesterday / 昨天完成事項] (12/24)"))
+        #expect(out.text.contains("[Today / 今日預定事項] (12/28)"))
+        #expect(!t.calls.flatMap { $0 }.contains { $0.contains("Yesterday") || $0.contains("Today") })
+    }
+
+    @Test func identicalSegmentsAreSentOnce() async throws {
+        let t = CountingTranslator()
+        let text = "- 重複的一行\n- 重複的一行\n- 另一行"
+        let out = try await TranslationPipeline.translate(text, settings: TranslationSettings(), using: t)
+        #expect(t.calls.count == 1)
+        #expect(t.calls[0].count == 2)
+        let lines = out.text.components(separatedBy: "\n")
+        #expect(lines[0] == lines[1])
+        #expect(lines[0].hasPrefix("- T:"))
+    }
+
+    @Test func forcedDirectionOverridesDetection() async throws {
+        let t = CountingTranslator()
+        let out = try await TranslationPipeline.translate("這是一段中文", settings: TranslationSettings(), using: t, direction: (source: "en", target: "zh-Hant"))
+        #expect(out.source == "en" && out.target == "zh-Hant")
+    }
+
+    @Test func chinesePartsStayWhenTranslatingIntoChinese() {
+        let masked = TranslationLayout.mask("Deploy 完成 after review", keepLatin: false, keepHan: true)
+        #expect(!masked.text.contains("完成"))
+        #expect(masked.tokens.contains("完成"))
+    }
+
+    @Test func translatorFailurePropagates() async {
+        await #expect(throws: FailingTranslator.Boom.self) {
+            try await TranslationPipeline.translate("這是一段需要翻譯的中文", settings: TranslationSettings(), using: FailingTranslator())
+        }
+    }
+
+    @Test func mismatchedAssemblyFallsBackToOriginal() {
+        let lines = TranslationLayout.split("a\nb")
+        #expect(TranslationLayout.assemble(lines, bodies: ["x"]) == "a\nb")
+    }
+
+    @Test func sessionCacheReusesPerPair() {
+        final class Box { let id = UUID() }
+        let cache = PairCache<Box>()
+        let a = cache.value(source: "zh-Hant", target: "en") { Box() }
+        let b = cache.value(source: "zh-Hant", target: "en") { Box() }
+        let c = cache.value(source: "en", target: "zh-Hant") { Box() }
+        #expect(a === b)
+        #expect(a !== c)
+        #expect(cache.creations == 2)
+        cache.removeAll()
+        #expect(cache.count == 0)
+    }
+
+    @Test func editabilityDecisions() {
+        typealias F = AXEditFacts
+        #expect(TranslationEditability.decide(F(role: "AXTextArea", selectedTextSettable: true)) == .editable)
+        #expect(TranslationEditability.decide(F(role: "AXTextField", selectedTextSettable: false, valueSettable: true)) == .editable)
+        #expect(TranslationEditability.decide(F(role: "AXTextField", selectedTextSettable: false, valueSettable: false)) == .readOnly)
+        #expect(TranslationEditability.decide(F(role: "AXComboBox")) == .editable)
+        #expect(TranslationEditability.decide(F(role: "AXWebArea", selectedTextSettable: false)) == .readOnly)
+        #expect(TranslationEditability.decide(F(role: "AXStaticText")) == .readOnly)
+        #expect(TranslationEditability.decide(F(role: "AXGroup", editableAttribute: true)) == .editable)
+        #expect(TranslationEditability.decide(F(role: "AXGroup", editableAttribute: false)) == .readOnly)
+        #expect(TranslationEditability.decide(F(role: "AXWebArea", selectedTextSettable: true)) == .editable)
+        #expect(TranslationEditability.decide(nil) == .uncertain)
+        #expect(TranslationEditability.decide(F(role: "AXGroup")) == .uncertain)
+    }
+
+    @Test func cardPlacementAvoidsSelectionAndStaysOnScreen() {
+        let main = CGRect(x: 0, y: 0, width: 1440, height: 875)
+        let second = CGRect(x: 1440, y: 100, width: 1920, height: 1080)
+        let size = CGSize(width: 420, height: 260)
+        // Middle of the main screen: card goes below the selection.
+        let sel = CGRect(x: 300, y: 500, width: 200, height: 20)
+        let f = TranslationCardPlacement.frame(selection: sel, mouse: .zero, size: size, screen: main)
+        #expect(f.maxY <= sel.minY)
+        #expect(main.contains(f))
+        // Near the bottom: card goes above.
+        let low = CGRect(x: 300, y: 40, width: 200, height: 20)
+        let g = TranslationCardPlacement.frame(selection: low, mouse: .zero, size: size, screen: main)
+        #expect(g.minY >= low.maxY)
+        #expect(main.contains(g))
+        // Right edge: clamped inside.
+        let edge = CGRect(x: 1400, y: 500, width: 30, height: 20)
+        let h = TranslationCardPlacement.frame(selection: edge, mouse: .zero, size: size, screen: main)
+        #expect(h.maxX <= main.maxX - TranslationCardPlacement.margin + 0.01)
+        // Second display.
+        let onSecond = CGRect(x: 3200, y: 600, width: 100, height: 18)
+        #expect(TranslationCardPlacement.screen(for: onSecond, mouse: .zero, screens: [main, second]) == second)
+        let s = TranslationCardPlacement.frame(selection: onSecond, mouse: .zero, size: size, screen: second)
+        #expect(second.contains(s))
+        #expect(!s.intersects(onSecond))
+        // No selection: near the mouse, clamped.
+        let m = TranslationCardPlacement.frame(selection: nil, mouse: CGPoint(x: 1435, y: 5), size: size, screen: main)
+        #expect(main.contains(m))
+        // Oversized card is shrunk to the screen.
+        let big = TranslationCardPlacement.frame(selection: sel, mouse: .zero, size: CGSize(width: 3000, height: 3000), screen: main)
+        #expect(main.contains(big))
+        let limit = TranslationCardPlacement.maxSize(screen: main)
+        #expect(limit.width == 520 && limit.height == 525)
+    }
+
+    @Test func modifierWaitStopsWhenReleasedOrTimesOut() {
+        var clock = 0.0
+        var polls = 0
+        let released = ModifierRelease.wait(timeout: 0.25, interval: 0.01,
+            flags: { polls += 1; return polls < 4 ? ModifierRelease.shift | ModifierRelease.command : 0 },
+            now: { clock }, sleep: { clock += $0 })
+        #expect(released)
+        #expect(clock < 0.25)
+        clock = 0
+        let stuck = ModifierRelease.wait(timeout: 0.25, interval: 0.01,
+            flags: { ModifierRelease.shift }, now: { clock }, sleep: { clock += $0 })
+        #expect(!stuck)
+        #expect(clock >= 0.25 && clock < 0.3)
+        #expect(!ModifierRelease.anyHeld(0))
+        #expect(ModifierRelease.anyHeld(ModifierRelease.option))
+    }
+
+    @Test func providerMessagesAreCalm() {
+        #expect(TranslationOutcomeMessage.providerFallback(status: 401).contains("API key"))
+        #expect(TranslationOutcomeMessage.providerFallback(status: 500).contains("500"))
+        #expect(TranslationOutcomeMessage.providerFallback(status: nil).contains("unavailable"))
+    }
+}
+
+@Suite struct TranslationCardRulesTests {
+    @Test func dismissalOnlyByEscapeWhenKeyOrHoveredOrCloseButton() {
+        typealias D = TranslationCardDismissal
+        #expect(D.closes(on: .escape, cardIsKey: true, pointerOverCard: false))
+        #expect(D.closes(on: .escape, cardIsKey: false, pointerOverCard: true))
+        #expect(!D.closes(on: .escape, cardIsKey: false, pointerOverCard: false))
+        #expect(D.closes(on: .closeButton, cardIsKey: false, pointerOverCard: false))
+        #expect(!D.closes(on: .clickOutside, cardIsKey: true, pointerOverCard: false))
+        #expect(!D.closes(on: .clickOutside, cardIsKey: false, pointerOverCard: false))
+        #expect(!D.closes(on: .clickInside, cardIsKey: true, pointerOverCard: true))
+    }
+
+    @Test func draggedCardStaysReachableOnBothDisplays() {
+        let main = CGRect(x: 0, y: 0, width: 1440, height: 875)
+        let second = CGRect(x: 1440, y: 100, width: 1920, height: 1080)
+        let screens = [main, second]
+        let inside = CGRect(x: 200, y: 200, width: 420, height: 300)
+        #expect(TranslationCardPlacement.clamp(inside, screens: screens) == inside)
+        let offRight = CGRect(x: 3300, y: 500, width: 420, height: 300)
+        let a = TranslationCardPlacement.clamp(offRight, screens: screens)
+        #expect(second.contains(a))
+        let offLeft = CGRect(x: -800, y: -500, width: 420, height: 300)
+        let b = TranslationCardPlacement.clamp(offLeft, screens: screens)
+        #expect(main.contains(b))
+        let above = CGRect(x: 1800, y: 2000, width: 420, height: 300)
+        #expect(second.contains(TranslationCardPlacement.clamp(above, screens: screens)))
+        let onSecond = CGRect(x: 2000, y: 300, width: 420, height: 300)
+        #expect(TranslationCardPlacement.clamp(onSecond, screens: screens) == onSecond)
+        // Partly off: pulled back onto its screen.
+        let partial = CGRect(x: 1300, y: 800, width: 420, height: 300)
+        let c = TranslationCardPlacement.clamp(partial, screens: screens)
+        #expect(main.contains(c) || second.contains(c))
+        #expect(TranslationCardPlacement.clamp(inside, screens: []) == inside)
+    }
+
+    @Test func providerCheckMessagesAreInlineAndCalm() {
+        #expect(TranslationProviderCheck.message(for: TranslationProviderError.http(401)).contains("rejected"))
+        #expect(TranslationProviderCheck.message(for: TranslationProviderError.http(404)).contains("404"))
+        #expect(TranslationProviderCheck.message(for: TranslationProviderError.http(503)).contains("503"))
+        #expect(TranslationProviderCheck.message(for: TranslationProviderError.badResponse("timeout")).contains("did not answer"))
+        #expect(TranslationProviderCheck.message(for: TranslationProviderError.countMismatch).contains("unexpected"))
+        #expect(TranslationProviderCheck.message(for: URLError(.notConnectedToInternet)).contains("network"))
+        #expect(TranslationProviderCheck.message(for: URLError(.cannotFindHost)).contains("base URL"))
+        struct Odd: Error {}
+        #expect(!TranslationProviderCheck.message(for: Odd()).isEmpty)
+    }
+}
