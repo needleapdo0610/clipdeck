@@ -78,7 +78,21 @@ if let i = arguments.firstIndex(of: "--render-settings") {
 
 func app_run() { NSApplication.shared.run() }
 
-if !arguments.contains("--translate-benchmark") && !arguments.contains("--render-settings") {
+if let i = arguments.firstIndex(of: "--render-translation-progress") {
+    let dir = i + 1 < arguments.count ? arguments[i + 1] : "."
+    _ = NSApplication.shared
+    MainActor.assumeIsolated {
+        for (name, dark) in [("dark", true), ("light", false)] {
+            let hud = TranslationHUD()
+            if let rep = hud.renderProgressForReview("Translating\u{2026} 8/18", dark: dark), let png = rep.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("translation-progress-\(name).png"))
+            }
+        }
+        exit(0)
+    }
+}
+
+if !arguments.contains("--translate-benchmark") && !arguments.contains("--render-settings") && !arguments.contains("--render-translation-progress") {
     let app = NSApplication.shared
     let delegate = AppDelegate()
     app.delegate = delegate

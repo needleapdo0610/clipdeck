@@ -88,7 +88,8 @@ final class TranslationHUD: NSObject {
         let frame = TranslationCardPlacement.frame(selection: selection, mouse: point, size: size, screen: screen)
         spinner.frame = NSRect(x: 12, y: 9, width: 16, height: 16)
         capsuleLabel.frame = NSRect(x: 14 + spinnerWidth, y: (size.height - capsuleLabel.frame.height) / 2, width: width - 22 - spinnerWidth, height: capsuleLabel.frame.height)
-        root.corner = size.height / 2
+        // Same corner radius as the result card, so progress and result look like one surface.
+        root.corner = 14
         present(panel, frame: frame)
         if let autoHide {
             let generation = hideGeneration
@@ -413,6 +414,21 @@ final class TranslationHUD: NSObject {
     }
 
     // MARK: Offscreen rendering for review
+
+    /// Renders the progress HUD into a bitmap without showing it on screen.
+    func renderProgressForReview(_ message: String, dark: Bool) -> NSBitmapImageRep? {
+        offscreen = true
+        show(message, spinning: true, near: NSPoint(x: 400, y: 400))
+        guard let panel, let view = panel.contentView else { return nil }
+        panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        view.appearance = panel.appearance
+        root.applyColors()
+        view.layoutSubtreeIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        hide()
+        return rep
+    }
 
     /// Renders the card into a bitmap without showing it on screen.
     func renderCardForReview(_ content: CardContent, dark: Bool) -> NSBitmapImageRep? {
