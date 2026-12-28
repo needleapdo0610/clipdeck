@@ -6,7 +6,9 @@ public final class ClipCardView: FirstClickView {
     public static let cardSize = NSSize(width: 236, height: 196)
 
     public let item: ClipItem
-    public let index: Int
+    public private(set) var index: Int
+    private var shortcutPill: NSView?
+    private var shortcutLabel: NSTextField?
     private let maskSecrets: Bool
 
     private var isHovered = false
@@ -59,6 +61,14 @@ public final class ClipCardView: FirstClickView {
 
         buildLayout()
         updateBorderAndFill()
+    }
+
+    /// Updates the command-number badge after neighbouring cards are removed, without rebuilding the card.
+    public func updateIndex(_ newIndex: Int) {
+        guard newIndex != index else { return }
+        index = newIndex
+        shortcutLabel?.stringValue = "⌘\(newIndex + 1)"
+        shortcutPill?.isHidden = newIndex >= 9
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
@@ -118,7 +128,7 @@ public final class ClipCardView: FirstClickView {
         timeLabel.textColor = NordTheme.mutedText
         rightStack.addArrangedSubview(timeLabel)
 
-        if index < 9 {
+        do {
             let shortcutPill = FirstClickView()
             shortcutPill.wantsLayer = true
             shortcutPill.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
@@ -139,6 +149,9 @@ public final class ClipCardView: FirstClickView {
                 sc.bottomAnchor.constraint(equalTo: shortcutPill.bottomAnchor, constant: -1.5)
             ])
             rightStack.addArrangedSubview(shortcutPill)
+            self.shortcutPill = shortcutPill
+            self.shortcutLabel = sc
+            shortcutPill.isHidden = index >= 9
         }
 
         header.addSubview(badgePill)
