@@ -14,6 +14,7 @@ public enum DrawerShortcut: Equatable, Sendable {
     case moveRight
     case transformUp
     case transformDown
+    case editLabels
     case escape
     case none
 }
@@ -86,6 +87,11 @@ public enum ShortcutDispatcher {
 
         if command && !shift && keyCode == 40 {
             return .transform
+        }
+
+        // ⌘R (key code 15)
+        if command && !shift && keyCode == 15 {
+            return .editLabels
         }
 
         if keyCode == 49 && !command && !shift {

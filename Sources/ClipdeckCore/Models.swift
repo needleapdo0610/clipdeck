@@ -64,6 +64,9 @@ public struct ClipItem: Identifiable, Equatable, Codable, Sendable {
     public let updatedAt: Date
     public let useCount: Int
     public var pinboardIDs: [String]
+    /// User-given label, separate from the generated `title`. Nil or empty means none.
+    public var customTitle: String?
+    public var keywords: [String]
 
     public init(
         id: String = UUID().uuidString,
@@ -85,7 +88,9 @@ public struct ClipItem: Identifiable, Equatable, Codable, Sendable {
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
         useCount: Int = 1,
-        pinboardIDs: [String] = []
+        pinboardIDs: [String] = [],
+        customTitle: String? = nil,
+        keywords: [String] = []
     ) {
         self.id = id
         self.kind = kind
@@ -107,6 +112,8 @@ public struct ClipItem: Identifiable, Equatable, Codable, Sendable {
         self.updatedAt = updatedAt
         self.useCount = useCount
         self.pinboardIDs = pinboardIDs
+        self.customTitle = customTitle
+        self.keywords = keywords
     }
 
     public var isPinned: Bool {

@@ -22,6 +22,10 @@ public final class DatabaseStore: @unchecked Sendable {
     private var db: OpaquePointer?
     private let lock = NSRecursiveLock()
     public let path: String
+    /// False only for a read-only open of a database the app has not migrated yet.
+    private var hasLabelColumns = true
+    /// Set when the label columns could not be added or backed up; the app keeps running without labels.
+    public private(set) var labelMigrationWarning: String?
 
     public init(path: String = ClipdeckPaths.databaseURL.path, readOnly: Bool = false) throws {
         self.path = path
@@ -46,6 +50,18 @@ public final class DatabaseStore: @unchecked Sendable {
         if !readOnly {
             try migrate()
         }
+        hasLabelColumns = columnExists("clips", "custom_title") && columnExists("clips", "keywords_json")
+    }
+
+    /// Columns read by `readClipRow`, in index order.
+    private var clipColumnsSQL: String {
+        """
+        clips.id, clips.kind, clips.content_hash, clips.text_content, clips.title, clips.subtitle, \
+        clips.url_host, clips.code_language, clips.color_hex, clips.image_path, clips.thumbnail_path, \
+        clips.file_paths_json, clips.ocr_text, clips.source_app_name, clips.source_bundle_id, \
+        clips.byte_size, clips.created_at, clips.updated_at, clips.use_count, \
+        \(hasLabelColumns ? "clips.custom_title, clips.keywords_json" : "NULL, '[]'")
+        """
     }
 
     deinit {
@@ -149,7 +165,54 @@ public final class DatabaseStore: @unchecked Sendable {
             FOREIGN KEY (clip_id) REFERENCES clips(id) ON DELETE CASCADE
         );
         """)
+        // Must run before separatePinboardCopies, whose copyClip reads these columns.
+        // A failure here disables titles and keywords instead of stopping the app from opening.
+        do {
+            try backupBeforeLabelMigration()
+            try addLabelColumns()
+        } catch {
+            labelMigrationWarning = "Titles and keywords are unavailable: " + error.localizedDescription
+            NSLog("Clipdeck label migration failed: %@", error.localizedDescription)
+        }
+        hasLabelColumns = columnExists("clips", "custom_title") && columnExists("clips", "keywords_json")
         try separatePinboardCopies()
+    }
+
+    /// Copies the database (including its WAL) next to itself before the label columns are added.
+    /// Skipped for new or in-memory databases and when both columns already exist.
+    private func backupBeforeLabelMigration() throws {
+        guard path != ":memory:",
+              !(columnExists("clips", "custom_title") && columnExists("clips", "keywords_json")),
+              (try? scalarText("SELECT COUNT(*) FROM clips;", [])) != "0" else { return }
+        // One fixed name: an existing backup is from the first attempt and is kept as is.
+        let destination = path + ".before-labels.bak"
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: destination, isDirectory: &isDirectory) {
+            guard isDirectory.boolValue else { return }
+            throw DatabaseError.openFailed("backup path is a directory")
+        }
+        var target: OpaquePointer?
+        guard sqlite3_open_v2(destination, &target, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK else {
+            let message = target.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "unknown error"
+            sqlite3_close(target)
+            throw DatabaseError.openFailed("backup: " + message)
+        }
+        defer { sqlite3_close(target) }
+        guard let backup = sqlite3_backup_init(target, "main", db, "main") else {
+            throw DatabaseError.stepFailed("backup: " + (target.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "unknown error"))
+        }
+        let rc = sqlite3_backup_step(backup, -1)
+        sqlite3_backup_finish(backup)
+        guard rc == SQLITE_DONE else { throw DatabaseError.stepFailed("backup failed (\(rc))") }
+    }
+
+    private func addLabelColumns() throws {
+        if !columnExists("clips", "custom_title") {
+            try execute("ALTER TABLE clips ADD COLUMN custom_title TEXT;")
+        }
+        if !columnExists("clips", "keywords_json") {
+            try execute("ALTER TABLE clips ADD COLUMN keywords_json TEXT NOT NULL DEFAULT '[]';")
+        }
     }
 
     private func columnExists(_ table: String, _ column: String) -> Bool {
@@ -211,11 +274,13 @@ public final class DatabaseStore: @unchecked Sendable {
     /// Inserts an independent pinboard copy of a clip. Media files are content-addressed and never deleted, so paths are shared safely.
     private func copyClip(id: String) throws -> String {
         let newID = UUID().uuidString
+        let labelColumns = hasLabelColumns ? ", custom_title, keywords_json" : ""
+        let labelValues = hasLabelColumns ? ", custom_title, keywords_json" : ""
         try run("""
         INSERT INTO clips (id, kind, content_hash, text_content, title, subtitle, url_host, code_language, color_hex,
-            image_path, thumbnail_path, file_paths_json, ocr_text, source_app_name, source_bundle_id, byte_size, created_at, updated_at, use_count, in_history)
+            image_path, thumbnail_path, file_paths_json, ocr_text, source_app_name, source_bundle_id, byte_size, created_at, updated_at, use_count, in_history\(labelColumns))
         SELECT ?, kind, content_hash || ':pinboard:' || ?, text_content, title, subtitle, url_host, code_language, color_hex,
-            image_path, thumbnail_path, file_paths_json, ocr_text, source_app_name, source_bundle_id, byte_size, created_at, updated_at, use_count, 0
+            image_path, thumbnail_path, file_paths_json, ocr_text, source_app_name, source_bundle_id, byte_size, created_at, updated_at, use_count, 0\(labelValues)
         FROM clips WHERE id = ?;
         """, [newID, newID, id])
         return newID
@@ -310,10 +375,38 @@ public final class DatabaseStore: @unchecked Sendable {
         }
     }
 
+    /// Sets or clears the clip's custom title and keywords. Leaves updated_at alone so history order does not change.
+    public func setLabels(clipID: String, customTitle: String?, keywords: [String]) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard hasLabelColumns else {
+            throw DatabaseError.stepFailed(labelMigrationWarning ?? "Titles and keywords are unavailable for this database.")
+        }
+        let sql = "UPDATE clips SET custom_title = ?, keywords_json = ? WHERE id = ?;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw DatabaseError.prepareFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        bindOptionalText(stmt, 1, ClipLabels.normalizedTitle(customTitle))
+        sqlite3_bind_text(stmt, 2, Self.keywordsJSON(ClipLabels.normalize(keywords)), -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, clipID, -1, SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw DatabaseError.stepFailed(lastErrorMessage())
+        }
+    }
+
+    private static func keywordsJSON(_ keywords: [String]) -> String {
+        let encoder = JSONEncoder()
+        // Stores "a/b" as typed rather than "a\/b".
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        return (try? String(data: encoder.encode(keywords), encoding: .utf8)) ?? "[]"
+    }
+
     public func getClip(id: String) throws -> ClipItem? {
         lock.lock()
         defer { lock.unlock() }
-        let sql = "SELECT id, kind, content_hash, text_content, title, subtitle, url_host, code_language, color_hex, image_path, thumbnail_path, file_paths_json, ocr_text, source_app_name, source_bundle_id, byte_size, created_at, updated_at, use_count FROM clips WHERE id = ? LIMIT 1;"
+        let sql = "SELECT \(clipColumnsSQL) FROM clips WHERE id = ? LIMIT 1;"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             throw DatabaseError.prepareFailed(lastErrorMessage())
@@ -329,7 +422,7 @@ public final class DatabaseStore: @unchecked Sendable {
     }
 
     private func fetchClipByHash(_ hash: String) throws -> ClipItem? {
-        let sql = "SELECT id, kind, content_hash, text_content, title, subtitle, url_host, code_language, color_hex, image_path, thumbnail_path, file_paths_json, ocr_text, source_app_name, source_bundle_id, byte_size, created_at, updated_at, use_count FROM clips WHERE content_hash = ? LIMIT 1;"
+        let sql = "SELECT \(clipColumnsSQL) FROM clips WHERE content_hash = ? LIMIT 1;"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             throw DatabaseError.prepareFailed(lastErrorMessage())
@@ -349,19 +442,30 @@ public final class DatabaseStore: @unchecked Sendable {
         defer { lock.unlock() }
 
         let trimmedSearch = query.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedSearch.isEmpty {
-            if let ftsQuery = buildFTSQuery(trimmedSearch) {
-                let ftsResults = try executeFetch(query: query, ftsMatch: ftsQuery, likePattern: nil)
-                if !ftsResults.isEmpty {
-                    return ftsResults
-                }
-            }
-            return try executeFetch(query: query, ftsMatch: nil, likePattern: "%\(trimmedSearch)%")
+        guard !trimmedSearch.isEmpty else {
+            return try executeFetch(query: query, ftsMatch: nil, likePattern: nil)
         }
-        return try executeFetch(query: query, ftsMatch: nil, likePattern: nil)
+        let pattern = "%\(trimmedSearch)%"
+        var contentResults: [ClipItem] = []
+        if let ftsQuery = buildFTSQuery(trimmedSearch) {
+            contentResults = try executeFetch(query: query, ftsMatch: ftsQuery, likePattern: nil)
+        }
+        if contentResults.isEmpty {
+            contentResults = try executeFetch(query: query, ftsMatch: nil, likePattern: pattern)
+        }
+        guard hasLabelColumns else { return contentResults }
+
+        // FTS does not index labels, and SQLite LIKE folds case only for ASCII and would also match the
+        // stored JSON's punctuation. Labeled clips are few, so match all of them here in Swift instead.
+        let labelResults = try executeFetch(query: query, ftsMatch: nil, likePattern: nil, labeledOnly: true)
+            .filter { ClipLabels.matchesLabels($0, query: trimmedSearch) }
+        let labelIDs = Set(labelResults.map(\.id))
+        let merged = labelResults + contentResults.filter { !labelIDs.contains($0.id) }
+        return Array(merged.prefix(max(1, query.limit)))
     }
 
-    private func executeFetch(query: ClipQuery, ftsMatch: String?, likePattern: String?) throws -> [ClipItem] {
+    /// `labeledOnly` returns every clip with a custom title or keywords that passes the query's filters, ignoring its limit.
+    private func executeFetch(query: ClipQuery, ftsMatch: String?, likePattern: String?, labeledOnly: Bool = false) throws -> [ClipItem] {
         var joins: [String] = []
         var clauses: [String] = []
         var bindings: [String] = []
@@ -371,8 +475,17 @@ public final class DatabaseStore: @unchecked Sendable {
             clauses.append("clips_fts MATCH ?")
             bindings.append(ftsMatch)
         } else if let likePattern {
-            clauses.append("(clips.text_content LIKE ? OR clips.title LIKE ? OR clips.subtitle LIKE ? OR coalesce(clips.url_host, '') LIKE ? OR coalesce(clips.color_hex, '') LIKE ? OR coalesce(clips.ocr_text, '') LIKE ? OR coalesce(clips.source_app_name, '') LIKE ?)")
-            for _ in 0..<7 { bindings.append(likePattern) }
+            var columns = "clips.text_content LIKE ? OR clips.title LIKE ? OR clips.subtitle LIKE ? OR coalesce(clips.url_host, '') LIKE ? OR coalesce(clips.color_hex, '') LIKE ? OR coalesce(clips.ocr_text, '') LIKE ? OR coalesce(clips.source_app_name, '') LIKE ?"
+            var count = 7
+            if hasLabelColumns {
+                // Keywords are matched by the label pass in fetchClips, not by LIKE on their JSON.
+                columns += " OR coalesce(clips.custom_title, '') LIKE ?"
+                count += 1
+            }
+            clauses.append("(\(columns))")
+            for _ in 0..<count { bindings.append(likePattern) }
+        } else if labeledOnly {
+            clauses.append("(clips.custom_title IS NOT NULL OR clips.keywords_json <> '[]')")
         }
 
         if let pinboardID = query.pinboardID {
@@ -393,13 +506,7 @@ public final class DatabaseStore: @unchecked Sendable {
             clauses.append("clips.kind = 'image' AND lower(coalesce(clips.image_path, '')) LIKE '%.gif'")
         }
 
-        var sql = """
-        SELECT clips.id, clips.kind, clips.content_hash, clips.text_content, clips.title, clips.subtitle,
-               clips.url_host, clips.code_language, clips.color_hex, clips.image_path, clips.thumbnail_path,
-               clips.file_paths_json, clips.ocr_text, clips.source_app_name, clips.source_bundle_id,
-               clips.byte_size, clips.created_at, clips.updated_at, clips.use_count
-        FROM clips
-        """
+        var sql = "SELECT \(clipColumnsSQL) FROM clips"
         if !joins.isEmpty { sql += " " + joins.joined(separator: " ") }
         if !clauses.isEmpty { sql += " WHERE " + clauses.joined(separator: " AND ") }
         sql += " ORDER BY clips.updated_at DESC LIMIT ?;"
@@ -413,7 +520,8 @@ public final class DatabaseStore: @unchecked Sendable {
         for (idx, val) in bindings.enumerated() {
             sqlite3_bind_text(stmt, Int32(idx + 1), val, -1, SQLITE_TRANSIENT)
         }
-        sqlite3_bind_int(stmt, Int32(bindings.count + 1), Int32(max(1, query.limit)))
+        // LIMIT -1 means no limit in SQLite.
+        sqlite3_bind_int(stmt, Int32(bindings.count + 1), labeledOnly ? -1 : Int32(max(1, query.limit)))
 
         var items: [ClipItem] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
@@ -729,6 +837,8 @@ public final class DatabaseStore: @unchecked Sendable {
         let kindRaw = columnText(stmt, 1) ?? "text"
         let filesJSON = columnText(stmt, 11) ?? "[]"
         let files = (try? JSONDecoder().decode([String].self, from: Data(filesJSON.utf8))) ?? []
+        let keywordsJSON = columnText(stmt, 20) ?? "[]"
+        let keywords = (try? JSONDecoder().decode([String].self, from: Data(keywordsJSON.utf8))) ?? []
         return ClipItem(
             id: columnText(stmt, 0) ?? "",
             kind: ClipKind(rawValue: kindRaw) ?? .text,
@@ -748,7 +858,9 @@ public final class DatabaseStore: @unchecked Sendable {
             byteSize: Int(sqlite3_column_int(stmt, 15)),
             createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 16)),
             updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 17)),
-            useCount: Int(sqlite3_column_int(stmt, 18))
+            useCount: Int(sqlite3_column_int(stmt, 18)),
+            customTitle: columnText(stmt, 19),
+            keywords: keywords
         )
     }
 

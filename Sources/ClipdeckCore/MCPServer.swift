@@ -61,7 +61,7 @@ public final class MCPServer: @unchecked Sendable {
         [
             [
                 "name": "search_clipboard",
-                "description": "Full-text search across local Clipdeck clipboard history, including OCR text from screenshots.",
+                "description": "Full-text search across local Clipdeck clipboard history, including OCR text from screenshots and the custom titles and keywords users give clips. Title and keyword matches are listed first.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -93,12 +93,13 @@ public final class MCPServer: @unchecked Sendable {
             ],
             [
                 "name": "get_pinboard_items",
-                "description": "Return clipboard items saved in a specific Clipdeck pinboard by name or ID.",
+                "description": "Return clipboard items saved in a specific Clipdeck pinboard by name or ID, optionally filtered by a search query.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "pinboard_id": ["type": "string"],
                         "pinboard_name": ["type": "string"],
+                        "query": ["type": "string", "description": "Optional search keywords; matches content, custom titles, and keywords"],
                         "limit": ["type": "integer", "default": 20]
                     ]
                 ]
@@ -143,7 +144,8 @@ public final class MCPServer: @unchecked Sendable {
                 guard let resolvedID = targetID else {
                     return toolError(id: id, message: "Pinboard not found")
                 }
-                let items = try store.fetchClips(query: ClipQuery(pinboardID: resolvedID, limit: limit))
+                let search = (arguments["query"] as? String) ?? ""
+                let items = try store.fetchClips(query: ClipQuery(searchText: search, pinboardID: resolvedID, limit: limit))
                 return toolSuccess(id: id, payload: serializeClips(items))
 
             default:
@@ -170,6 +172,8 @@ public final class MCPServer: @unchecked Sendable {
             if let ocr = item.ocrText, !ocr.isEmpty { dict["ocr_text"] = ocr }
             if let app = item.sourceAppName { dict["source_app"] = app }
             if !item.filePaths.isEmpty { dict["file_paths"] = item.filePaths }
+            if let customTitle = item.displayCustomTitle { dict["custom_title"] = customTitle }
+            if !item.keywords.isEmpty { dict["keywords"] = item.keywords }
             return dict
         }
     }

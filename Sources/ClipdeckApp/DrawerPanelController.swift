@@ -45,6 +45,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
 
     private let previewController = QuickPreviewPanelController()
     private let transformController = TransformPopoverController()
+    private let labelsEditor = ClipLabelsEditorController()
 
     private var state = DrawerState()
     private var clips: [ClipItem] = []
@@ -88,6 +89,10 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         configurePanel()
         buildUI()
         reloadData()
+        labelsEditor.onClose = { [weak self] in
+            guard let self, self.isVisible else { return }
+            self.panel.makeKey()
+        }
     }
 
     public var isVisible: Bool { state.isVisible && panel.isVisible }
@@ -315,7 +320,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
 
         // Bottom Keyboard Hint Bar
-        let hintLabel = NSTextField(labelWithString: "⏎ Paste   ·   ⇧⏎ Plain   ·   ⌘1–9 Quick   ·   Space Preview   ·   ⌘K Transform   ·   ⌫ Delete   ·   Esc Close")
+        let hintLabel = NSTextField(labelWithString: "⏎ Paste   ·   ⇧⏎ Plain   ·   ⌘1–9 Quick   ·   Space Preview   ·   ⌘K Transform   ·   ⌘R Title   ·   ⌫ Delete   ·   Esc Close")
         hintLabel.font = NordTheme.monoFont(size: 9.5, weight: .regular)
         hintLabel.textColor = NSColor.white.withAlphaComponent(0.36)
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -417,6 +422,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         previewController.dismiss()
         transformController.dismiss()
         removeMonitors()
+        state.close()
+        labelsEditor.dismiss()
 
         guard panel.isVisible else {
             state.close()
@@ -478,7 +485,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
 
     // MARK: - Data & UI Updates
 
-    public func reloadData() {
+    /// Reloads clips; when `keepingSelectionOn` names a clip that is still listed, it stays selected.
+    public func reloadData(keepingSelectionOn clipID: String? = nil) {
         pinboards = (try? store.listPinboards()) ?? []
         rebuildPinboardTabs()
 
@@ -491,6 +499,9 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         )
         clips = visibleClips(matching: query)
         state.setItemsCount(clips.count)
+        if let clipID, let index = clips.firstIndex(where: { $0.id == clipID }) {
+            state.select(index: index)
+        }
         countLabel.stringValue = "\(clips.count)"
         rebuildCards()
     }
@@ -681,6 +692,15 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         card.onDelete = { [weak self] in
             self?.deleteClip(id: item.id)
         }
+        card.showsAddTitleAffordance = state.activePinboardID != nil
+        card.onEditLabels = { [weak self, weak card] in
+            guard let self, let card, let index = self.index(of: card) else { return }
+            self.selectCard(at: index)
+            self.editLabels(item, anchoredTo: card)
+        }
+        card.onClearLabels = { [weak self] in
+            self?.saveLabels(clipID: item.id, title: nil, keywords: [])
+        }
         card.onTogglePinboard = { [weak self] boardID in
             guard let self else { return }
             if item.pinboardIDs.contains(boardID) {
@@ -692,6 +712,36 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         }
         card.dragDelegate = self
         return card
+    }
+
+    private func editLabels(_ item: ClipItem, anchoredTo card: NSView) {
+        previewController.dismiss()
+        transformController.dismiss()
+        labelsEditor.show(for: item, anchoredTo: card) { [weak self] title, keywords in
+            self?.saveLabels(clipID: item.id, title: title, keywords: keywords)
+        }
+    }
+
+    /// Writes labels off the main thread; a failure shows a toast and leaves the drawer as it was.
+    private func saveLabels(clipID: String, title: String?, keywords: [String]) {
+        let store = self.store
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let failure: String?
+            do {
+                try store.setLabels(clipID: clipID, customTitle: title, keywords: keywords)
+                failure = nil
+            } catch {
+                failure = error.localizedDescription
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let failure {
+                    FloatingToast.show("Couldn't save title: \(failure)")
+                } else {
+                    self.reloadData(keepingSelectionOn: clipID)
+                }
+            }
+        }
     }
 
     /// Removes one clip from the drawer immediately, then deletes it from the database in the background.
@@ -946,6 +996,12 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         case .transform:
             toggleTransformsForSelected()
             return true
+        case .editLabels:
+            guard state.selectedIndex < clips.count, state.selectedIndex < cardViews.count else { return true }
+            let card = cardViews[state.selectedIndex]
+            card.scrollToVisible(card.bounds.insetBy(dx: -24, dy: 0))
+            editLabels(clips[state.selectedIndex], anchoredTo: card)
+            return true
         case .deleteClip:
             guard state.selectedIndex < clips.count else { return true }
             deleteClip(id: clips[state.selectedIndex].id)
@@ -1099,7 +1155,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             if !self.panel.frame.contains(loc) &&
                 !self.previewController.contains(loc) &&
                 !self.transformController.contains(loc) &&
-                !(self.pinboardEditor.isShown && self.pinboardEditor.windowFrame.contains(loc)) {
+                !(self.pinboardEditor.isShown && self.pinboardEditor.windowFrame.contains(loc)) &&
+                !(self.labelsEditor.isShown && self.labelsEditor.windowFrame.contains(loc)) {
                 self.dismiss()
             }
         }

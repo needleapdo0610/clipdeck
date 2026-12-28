@@ -41,6 +41,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        if let warning = store.labelMigrationWarning {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { FloatingToast.show(warning) }
+        }
+
         monitor = ClipboardMonitor(store: store, settingsProvider: { [weak self] in
             self?.settings ?? ClipdeckSettings()
         })

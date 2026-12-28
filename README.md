@@ -12,6 +12,7 @@ A fast, local-first macOS horizontal clipboard drawer built with pure AppKit, Co
 - **MEMES and GIFs**: Copied or dropped images and animated GIFs are stored as real files under Application Support/Clipdeck/Media, keeping the original GIF bytes instead of flattening them to PNG. GIF cards show a GIF badge and animate in the preview. Pasting or dragging a GIF writes both the stored .gif file URL and com.compuserve.gif data. The built-in MEMES pinboard sits beside ALL and SNIPPETS and is kept across history pruning. A GIF filter sits between Image and Color.
 - **Editable Pinboards**: Right-click a pinboard pill to rename, move, recolor, or delete it, including SNIPPETS and MEMES. The Edit button beside + opens a pinboard manager with reorder buttons, delete, and an inline add field. ALL stays first and cannot be removed. Deleted default pinboards are not recreated on the next launch. Deleting a pinboard unlinks its clips and leaves clipboard history intact.
 - **Pinboards**: Organize frequently used snippets, commands, and color tokens into permanent tabs that are never pruned by history limits.
+- **Titles & Keywords (⌘R)**: Give any clip a custom title and keywords so you remember what a saved meme, link, or snippet is for. The title replaces the type label on the card, and keywords show as a row of small chips. Click the card's badge (type label or title) or its chips, choose **Rename & Keywords…** from the right-click menu, or press ⌘R to edit; in a pinboard tab, hovering an unlabeled card offers **＋ Add title**. Separate keywords with commas (including ， and 、) or spaces. Search in the current tab matches titles and keywords (case-insensitive, including Chinese substrings) and lists those matches first. Items in a pinboard are separate copies, so their titles are found in that pinboard's tab; through the MCP server, use `search_clipboard` for history and `get_pinboard_items` with a `query` for a pinboard.
 - **Developer Transforms (⌘K)**: Pretty-print/minify JSON, strip URL tracking parameters, URL encode/decode, Base64 encode/decode, whitespace normalization, and case conversions with live previews.
 - **Privacy First**: Automatically ignores concealed/transient pasteboard types (org.nspasteboard.ConcealedType, etc.) and password managers (1Password, Keychain Access, Bitwarden, KeePassXC, Dashlane, LastPass), with optional preview masking for API keys and Bearer tokens. Zero cloud sync, zero telemetry.
 - **Built-in Local MCP Server (clipdeck-mcp)**: Read-only stdio JSON-RPC 2.0 server so Claude Code or Codex can search recent clips and pinboards locally.
@@ -46,6 +47,7 @@ In Settings, enable or disable the four screenshot shortcuts and click a shortcu
 | ⌘1 – ⌘9 | Direct paste one of the first 9 cards |
 | Space | Toggle Quick Preview sheet |
 | ⌘K | Open Transform & Paste popover |
+| ⌘R | Edit the selected clip's title and keywords |
 | ⌫ / ⌘⌫ | Delete selected clip |
 | Esc / Click outside | Dismiss immediately |
 
@@ -86,10 +88,10 @@ Add the bundled read-only clipdeck-mcp binary to your MCP client configuration:
 \`\`\`
 
 Available read-only tools:
-- search_clipboard — Full-text search across history and screenshot OCR text
+- search_clipboard — Full-text search across history, screenshot OCR text, and clip titles and keywords
 - get_recent_clips — Fetch the most recent clipboard entries
 - list_pinboards — List user pinboards
-- get_pinboard_items — Retrieve clips saved in a pinboard
+- get_pinboard_items — Retrieve clips saved in a pinboard, optionally filtered by a `query`
 
 ## Clean-Room Acknowledgements
 

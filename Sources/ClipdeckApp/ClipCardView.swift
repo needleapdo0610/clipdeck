@@ -33,6 +33,25 @@ public final class ClipCardView: FirstClickView {
     public var onDelete: (() -> Void)?
     public var onTogglePinboard: ((String) -> Void)?
     public var pinboardsProvider: (() -> [Pinboard])?
+    public var onEditLabels: (() -> Void)?
+    public var onClearLabels: (() -> Void)?
+
+    /// Set by the drawer for cards in a pinboard tab: unlabeled cards offer "Add title" on hover.
+    public var showsAddTitleAffordance: Bool = false {
+        didSet { updateLabelRow() }
+    }
+
+    private static let chipRowHeight: CGFloat = 18
+    private var badgePill: NSView?
+    private var footerView: NSView?
+    private var statsLabelView: NSTextField?
+    private var pinIconView: NSView?
+    private var chipRow: NSView?
+    private let addTitleHint = NSView()
+    private var bodyTopBelowDivider: NSLayoutConstraint?
+    private var bodyTopBelowChipRow: NSLayoutConstraint?
+    private var swatchHeight: NSLayoutConstraint?
+    private var fileBodyLabels: [NSTextField] = []
 
     weak var dragDelegate: ClipDragDelegate?
     var isDragPlaceholder = false
@@ -81,6 +100,7 @@ public final class ClipCardView: FirstClickView {
         header.translatesAutoresizingMaskIntoConstraints = false
 
         let badgePill = NSView()
+        self.badgePill = badgePill
         badgePill.wantsLayer = true
         badgePill.layer?.backgroundColor = accent.withAlphaComponent(0.14).cgColor
         badgePill.layer?.cornerRadius = 6
@@ -90,7 +110,16 @@ public final class ClipCardView: FirstClickView {
         badgeIcon.contentTintColor = accent
         badgeIcon.translatesAutoresizingMaskIntoConstraints = false
         let badge = NSTextField(labelWithString: "")
-        badge.attributedStringValue = NordTheme.trackedMicroLabel(item.isGIF ? "GIF" : item.badgeLabel, color: accent.withAlphaComponent(0.92), size: 9.0)
+        if let customTitle = item.displayCustomTitle {
+            badge.stringValue = customTitle
+            badge.font = NordTheme.sansFont(size: 11, weight: .semibold)
+            badge.textColor = NordTheme.primaryText
+            badge.maximumNumberOfLines = 1
+            badge.usesSingleLineMode = true
+            badgePill.toolTip = customTitle
+        } else {
+            badge.attributedStringValue = NordTheme.trackedMicroLabel(item.isGIF ? "GIF" : item.badgeLabel, color: accent.withAlphaComponent(0.92), size: 9.0)
+        }
         badge.lineBreakMode = .byTruncatingTail
         badge.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         badge.translatesAutoresizingMaskIntoConstraints = false
@@ -232,9 +261,11 @@ public final class ClipCardView: FirstClickView {
 
         // Footer
         let footer = NSView()
+        footerView = footer
         footer.translatesAutoresizingMaskIntoConstraints = false
 
         let statsLabel = NSTextField(labelWithString: item.statsSummary)
+        statsLabelView = statsLabel
         statsLabel.font = NordTheme.monoFont(size: 9.5, weight: .regular)
         statsLabel.textColor = NordTheme.mutedText
         statsLabel.lineBreakMode = .byTruncatingTail
@@ -280,6 +311,7 @@ public final class ClipCardView: FirstClickView {
             pinIcon.contentTintColor = NordTheme.frostCyan
             pinIcon.translatesAutoresizingMaskIntoConstraints = false
             footer.addSubview(pinIcon)
+            pinIconView = pinIcon
             NSLayoutConstraint.activate([
                 pinIcon.leadingAnchor.constraint(equalTo: footer.leadingAnchor),
                 pinIcon.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
@@ -312,7 +344,6 @@ public final class ClipCardView: FirstClickView {
             divider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             divider.heightAnchor.constraint(equalToConstant: 1),
 
-            body.topAnchor.constraint(equalTo: item.kind == .image ? topAnchor : divider.bottomAnchor, constant: item.kind == .image ? 0 : 8),
             body.leadingAnchor.constraint(equalTo: leadingAnchor, constant: item.kind == .image ? 0 : 12),
             body.trailingAnchor.constraint(equalTo: trailingAnchor, constant: item.kind == .image ? 0 : -12),
             body.bottomAnchor.constraint(equalTo: item.kind == .image ? bottomAnchor : footer.topAnchor, constant: item.kind == .image ? 0 : -6),
@@ -331,7 +362,151 @@ public final class ClipCardView: FirstClickView {
                 chrome.layer?.cornerRadius = 8
                 chrome.layer?.cornerCurve = .continuous
             }
+            body.topAnchor.constraint(equalTo: topAnchor).isActive = true
+        } else {
+            bodyTopBelowDivider = body.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 8)
+            bodyTopBelowChipRow = body.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 6 + Self.chipRowHeight + 6)
         }
+
+        // Keyword chips (or the hover-only "Add title" hint) sit between the header and the body;
+        // on image cards they float under the header like the rest of the chrome.
+        let isImage = item.kind == .image
+        let rowTop = isImage ? header.bottomAnchor : divider.bottomAnchor
+        let rowGap: CGFloat = isImage ? 4 : 6
+        if !item.keywords.isEmpty {
+            let row = buildKeywordChipRow(dark: isImage)
+            addSubview(row)
+            NSLayoutConstraint.activate([
+                row.topAnchor.constraint(equalTo: rowTop, constant: rowGap),
+                row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+                row.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
+                row.heightAnchor.constraint(equalToConstant: Self.chipRowHeight)
+            ])
+            chipRow = row
+        }
+
+        let hintLabel = NSTextField(labelWithString: "＋ Add title")
+        hintLabel.font = NordTheme.sansFont(size: 10, weight: .medium)
+        hintLabel.textColor = NordTheme.secondaryText
+        hintLabel.translatesAutoresizingMaskIntoConstraints = false
+        addTitleHint.wantsLayer = true
+        addTitleHint.layer?.cornerRadius = 5
+        // Opaque so the hint stays legible when it floats over the card body on hover.
+        addTitleHint.layer?.backgroundColor = NSColor(calibratedRed: 0.13, green: 0.15, blue: 0.19, alpha: 0.96).cgColor
+        addTitleHint.translatesAutoresizingMaskIntoConstraints = false
+        addTitleHint.isHidden = true
+        addTitleHint.toolTip = "Add a title and keywords (⌘R)"
+        addTitleHint.addSubview(hintLabel)
+        addSubview(addTitleHint, positioned: .above, relativeTo: footerView)
+        NSLayoutConstraint.activate([
+            hintLabel.leadingAnchor.constraint(equalTo: addTitleHint.leadingAnchor, constant: 5),
+            hintLabel.trailingAnchor.constraint(equalTo: addTitleHint.trailingAnchor, constant: -5),
+            hintLabel.centerYAnchor.constraint(equalTo: addTitleHint.centerYAnchor),
+            addTitleHint.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            addTitleHint.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: -5),
+            addTitleHint.heightAnchor.constraint(equalToConstant: Self.chipRowHeight)
+        ])
+
+        updateLabelRow()
+    }
+
+    /// One row of keyword chips: as many as fit the card, then "+N". Never wraps.
+    private func buildKeywordChipRow(dark: Bool) -> NSView {
+        let font = NordTheme.sansFont(size: 9.5, weight: .medium)
+        let padding: CGFloat = 10
+        let spacing: CGFloat = 4
+        let available = Self.cardSize.width - 24
+        func chipWidth(_ text: String) -> CGFloat {
+            ceil((text as NSString).size(withAttributes: [.font: font]).width) + padding
+        }
+        func overflowWidth(_ hidden: Int) -> CGFloat {
+            hidden > 0 ? spacing + chipWidth("+\(hidden)") : 0
+        }
+
+        let keywords = item.keywords
+        var shown = 0
+        var used: CGFloat = 0
+        for (index, keyword) in keywords.enumerated() {
+            let next = used + (index > 0 ? spacing : 0) + chipWidth(keyword)
+            guard next + overflowWidth(keywords.count - index - 1) <= available else { break }
+            used = next
+            shown = index + 1
+        }
+
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = spacing
+        row.translatesAutoresizingMaskIntoConstraints = false
+        if shown == 0 {
+            // Even the first keyword is too long: show it truncated next to the "+N" chip.
+            let maxWidth = available - overflowWidth(keywords.count - 1) - padding
+            row.addArrangedSubview(makeChip(keywords[0], font: font, dark: dark, maxTextWidth: maxWidth))
+            shown = 1
+        } else {
+            for keyword in keywords.prefix(shown) {
+                row.addArrangedSubview(makeChip(keyword, font: font, dark: dark, maxTextWidth: nil))
+            }
+        }
+        if shown < keywords.count {
+            row.addArrangedSubview(makeChip("+\(keywords.count - shown)", font: font, dark: dark, maxTextWidth: nil))
+        }
+        row.toolTip = keywords.joined(separator: ", ")
+        return row
+    }
+
+    private func makeChip(_ text: String, font: NSFont, dark: Bool, maxTextWidth: CGFloat?) -> NSView {
+        let chip = NSView()
+        chip.wantsLayer = true
+        chip.layer?.cornerRadius = 5
+        chip.layer?.cornerCurve = .continuous
+        chip.layer?.backgroundColor = (dark ? NSColor.black.withAlphaComponent(0.55) : NSColor.white.withAlphaComponent(0.09)).cgColor
+        chip.translatesAutoresizingMaskIntoConstraints = false
+        let label = NSTextField(labelWithString: text)
+        label.font = font
+        label.textColor = NordTheme.secondaryText
+        label.lineBreakMode = .byTruncatingTail
+        label.translatesAutoresizingMaskIntoConstraints = false
+        chip.addSubview(label)
+        NSLayoutConstraint.activate([
+            chip.heightAnchor.constraint(equalToConstant: 16),
+            label.leadingAnchor.constraint(equalTo: chip.leadingAnchor, constant: 5),
+            label.trailingAnchor.constraint(equalTo: chip.trailingAnchor, constant: -5),
+            label.centerYAnchor.constraint(equalTo: chip.centerYAnchor)
+        ])
+        if let maxTextWidth {
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            label.widthAnchor.constraint(lessThanOrEqualToConstant: max(20, maxTextWidth)).isActive = true
+        }
+        return chip
+    }
+
+    /// Shows the hover hint and moves the body down when the label row is in use (non-image cards).
+    private func updateLabelRow() {
+        let showHint = showsAddTitleAffordance && !item.hasLabels
+        let hintVisible = showHint && isHovered
+        addTitleHint.isHidden = !hintVisible
+        // The hint sits where the footer stats are, so hide them while it shows.
+        statsLabelView?.isHidden = hintVisible
+        pinIconView?.isHidden = hintVisible
+        guard item.kind != .image else { return }
+        let reserve = chipRow != nil
+        if reserve {
+            bodyTopBelowDivider?.isActive = false
+            bodyTopBelowChipRow?.isActive = true
+        } else {
+            bodyTopBelowChipRow?.isActive = false
+            bodyTopBelowDivider?.isActive = true
+        }
+        swatchHeight?.constant = reserve ? 44 : 72
+        fileBodyLabels.forEach { $0.maximumNumberOfLines = reserve ? 1 : 2 }
+    }
+
+    /// True when the click lands on the badge pill, the keyword chips, or the visible "Add title" hint.
+    private func isLabelArea(_ event: NSEvent) -> Bool {
+        let point = convert(event.locationInWindow, from: nil)
+        let areas = [badgePill, chipRow, addTitleHint].compactMap { $0 }.filter { !$0.isHidden }
+        return areas.contains { $0.convert($0.bounds, to: self).contains(point) }
     }
 
     private func buildBodyView() -> NSView {
@@ -385,11 +560,13 @@ public final class ClipCardView: FirstClickView {
         container.addSubview(hexLabel)
         container.addSubview(rgbLabel)
 
+        let swatchHeight = swatch.heightAnchor.constraint(equalToConstant: 72)
+        self.swatchHeight = swatchHeight
         NSLayoutConstraint.activate([
             swatch.topAnchor.constraint(equalTo: container.topAnchor),
             swatch.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             swatch.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            swatch.heightAnchor.constraint(equalToConstant: 72),
+            swatchHeight,
 
             hexLabel.topAnchor.constraint(equalTo: swatch.bottomAnchor, constant: 8),
             hexLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -551,6 +728,7 @@ public final class ClipCardView: FirstClickView {
         container.addSubview(iv)
         container.addSubview(nameLabel)
         container.addSubview(pathLabel)
+        fileBodyLabels = [nameLabel, pathLabel]
 
         NSLayoutConstraint.activate([
             iv.topAnchor.constraint(equalTo: container.topAnchor, constant: 4),
@@ -632,6 +810,7 @@ public final class ClipCardView: FirstClickView {
     public override func mouseEntered(with event: NSEvent) {
         isHovered = true
         updateBorderAndFill()
+        updateLabelRow()
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.12
             quickActionsStack.animator().alphaValue = 1.0
@@ -641,6 +820,7 @@ public final class ClipCardView: FirstClickView {
     public override func mouseExited(with event: NSEvent) {
         isHovered = false
         updateBorderAndFill()
+        updateLabelRow()
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.12
             if !isShowingCopied { quickActionsStack.animator().alphaValue = 0.0 }
@@ -648,6 +828,14 @@ public final class ClipCardView: FirstClickView {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        // A single click on the badge or keywords opens the label editor instead of selecting or dragging;
+        // a double click still pastes.
+        if event.clickCount == 1, let onEditLabels, isLabelArea(event) {
+            dragStartPoint = nil
+            pendingClickPaste = nil
+            onEditLabels()
+            return
+        }
         dragStartPoint = event.locationInWindow
         didStartDrag = false
         let shift = event.modifierFlags.contains(.shift)
@@ -716,6 +904,17 @@ public final class ClipCardView: FirstClickView {
         transformItem.target = self
         menu.addItem(transformItem)
 
+        if onEditLabels != nil {
+            let labelsItem = NSMenuItem(title: "Rename & Keywords… (⌘R)", action: #selector(menuEditLabels), keyEquivalent: "")
+            labelsItem.target = self
+            menu.addItem(labelsItem)
+        }
+        if item.hasLabels && onClearLabels != nil {
+            let clearItem = NSMenuItem(title: "Remove Title & Keywords", action: #selector(menuClearLabels), keyEquivalent: "")
+            clearItem.target = self
+            menu.addItem(clearItem)
+        }
+
         let boards = pinboardsProvider?() ?? []
         if !boards.isEmpty {
             let sub = NSMenu()
@@ -747,6 +946,8 @@ public final class ClipCardView: FirstClickView {
     @objc private func menuOpen() { onOpen?() }
     @objc private func menuTransform() { onTransform?() }
     @objc private func menuDelete() { onDelete?() }
+    @objc private func menuEditLabels() { onEditLabels?() }
+    @objc private func menuClearLabels() { onClearLabels?() }
     @objc private func menuTogglePinboard(_ sender: NSMenuItem) {
         if let id = sender.representedObject as? String {
             onTogglePinboard?(id)
