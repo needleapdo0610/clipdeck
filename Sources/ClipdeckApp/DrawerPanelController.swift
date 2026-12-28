@@ -57,6 +57,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     private var gifFilterActive = false
     private var isDraggingCard = false
     private var cardWantsPreviewOnSpace = false
+    private let deleteQueue = DispatchQueue(label: "io.clipdeck.drawer.delete", qos: .userInitiated)
+    private var pendingDeletedIDs: Set<String> = []
     private lazy var pinboardEditor = PinboardEditorController(store: store) { [weak self] in
         self?.reloadData()
     }
@@ -487,7 +489,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             gifOnly: gifFilterActive,
             limit: 80
         )
-        clips = (try? store.fetchClips(query: query)) ?? []
+        clips = visibleClips(matching: query)
         state.setItemsCount(clips.count)
         countLabel.stringValue = "\(clips.count)"
         rebuildCards()
@@ -622,52 +624,180 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         emptyLabel.isHidden = !clips.isEmpty
 
         for (idx, item) in clips.enumerated() {
-            let card = ClipCardView(
-                item: item,
-                index: idx,
-                isSelected: idx == state.selectedIndex,
-                maskSecrets: maskSecrets
-            )
-            card.onEditImage = { [weak self] in self?.onEditImage?(item) }
-            card.onOCRImage = { [weak self] in self?.onOCRImage?(item) }
-            card.pinboardsProvider = { [weak self] in self?.pinboards ?? [] }
-            card.onSelect = { [weak self] in
-                self?.selectCard(at: idx)
-            }
-            card.onOpen = item.openableURL == nil ? nil : { [weak self] in
-                self?.openLink(item)
-            }
-            card.onCopy = { [weak self, weak card] in
-                self?.copyItem(item)
-                card?.showCopied()
-            }
-            card.onPaste = { [weak self] plain in
-                self?.pasteItem(item, plainText: plain)
-            }
-            card.onPreview = { [weak self] in
-                self?.selectCard(at: idx)
-                self?.togglePreviewForSelected()
-            }
-            card.onTransform = { [weak self] in
-                self?.selectCard(at: idx)
-                self?.toggleTransformsForSelected()
-            }
-            card.onDelete = { [weak self] in
-                try? self?.store.deleteClip(id: item.id)
-                self?.reloadData()
-            }
-            card.onTogglePinboard = { [weak self] boardID in
-                guard let self else { return }
-                if item.pinboardIDs.contains(boardID) {
-                    try? self.store.remove(clipID: item.id, fromPinboard: boardID)
-                } else {
-                    try? self.store.assign(clipID: item.id, toPinboard: boardID)
-                }
-                self.reloadData()
-            }
-            card.dragDelegate = self
+            let card = makeCard(item: item, index: idx, maskSecrets: maskSecrets)
             cardStack.addArrangedSubview(card)
             cardViews.append(card)
+        }
+    }
+
+    private func index(of card: ClipCardView?) -> Int? {
+        guard let card else { return nil }
+        return cardViews.firstIndex { $0 === card }
+    }
+
+    /// Clips for the drawer query, hiding deletions that have not reached the database yet.
+    private func visibleClips(matching query: ClipQuery) -> [ClipItem] {
+        guard !pendingDeletedIDs.isEmpty else { return (try? store.fetchClips(query: query)) ?? [] }
+        var widened = query
+        widened.limit = query.limit + pendingDeletedIDs.count
+        let fetched = (try? store.fetchClips(query: widened)) ?? []
+        return Array(fetched.filter { !pendingDeletedIDs.contains($0.id) }.prefix(query.limit))
+    }
+
+    private func makeCard(item: ClipItem, index: Int, maskSecrets: Bool) -> ClipCardView {
+        let card = ClipCardView(
+            item: item,
+            index: index,
+            isSelected: index == state.selectedIndex,
+            maskSecrets: maskSecrets
+        )
+        card.onEditImage = { [weak self] in self?.onEditImage?(item) }
+        card.onOCRImage = { [weak self] in self?.onOCRImage?(item) }
+        card.pinboardsProvider = { [weak self] in self?.pinboards ?? [] }
+        card.onSelect = { [weak self, weak card] in
+            guard let self, let index = self.index(of: card) else { return }
+            self.selectCard(at: index)
+        }
+        card.onOpen = item.openableURL == nil ? nil : { [weak self] in
+            self?.openLink(item)
+        }
+        card.onCopy = { [weak self, weak card] in
+            self?.copyItem(item)
+            card?.showCopied()
+        }
+        card.onPaste = { [weak self] plain in
+            self?.pasteItem(item, plainText: plain)
+        }
+        card.onPreview = { [weak self, weak card] in
+            guard let self, let index = self.index(of: card) else { return }
+            self.selectCard(at: index)
+            self.togglePreviewForSelected()
+        }
+        card.onTransform = { [weak self, weak card] in
+            guard let self, let index = self.index(of: card) else { return }
+            self.selectCard(at: index)
+            self.toggleTransformsForSelected()
+        }
+        card.onDelete = { [weak self] in
+            self?.deleteClip(id: item.id)
+        }
+        card.onTogglePinboard = { [weak self] boardID in
+            guard let self else { return }
+            if item.pinboardIDs.contains(boardID) {
+                try? self.store.remove(clipID: item.id, fromPinboard: boardID)
+            } else {
+                try? self.store.assign(clipID: item.id, toPinboard: boardID)
+            }
+            self.reloadData()
+        }
+        card.dragDelegate = self
+        return card
+    }
+
+    /// Removes one clip from the drawer immediately, then deletes it from the database in the background.
+    private func deleteClip(id: String) {
+        guard let removedIndex = clips.firstIndex(where: { $0.id == id }) else { return }
+        guard removedIndex < cardViews.count else {
+            try? store.deleteClip(id: id)
+            reloadData()
+            return
+        }
+
+        let removedCard = cardViews[removedIndex]
+        var previousFrames: [ObjectIdentifier: NSRect] = [:]
+        for card in cardViews where card !== removedCard {
+            previousFrames[ObjectIdentifier(card)] = card.frame
+        }
+
+        clips.remove(at: removedIndex)
+        cardViews.remove(at: removedIndex)
+        state.removeItem(at: removedIndex)
+        pendingDeletedIDs.insert(id)
+
+        // The drawer shows at most 80 clips; deleting one can reveal the next clip in history.
+        let query = ClipQuery(
+            searchText: state.searchQuery,
+            kind: state.activeKindFilter,
+            pinboardID: state.activePinboardID,
+            gifOnly: gifFilterActive,
+            limit: 80
+        )
+        let refreshed = visibleClips(matching: query)
+        guard refreshed.prefix(clips.count).map(\.id) == clips.map(\.id) else {
+            // The stored list no longer matches what is on screen; fall back to a full reload.
+            reloadData()
+            scheduleDelete(id: id)
+            return
+        }
+        let maskSecrets = settingsProvider().maskSecretsInPreview
+        for item in refreshed.dropFirst(clips.count) {
+            let card = makeCard(item: item, index: clips.count, maskSecrets: maskSecrets)
+            clips.append(item)
+            cardStack.addArrangedSubview(card)
+            cardViews.append(card)
+        }
+        state.setItemsCount(clips.count)
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let host = cardStack.superview
+        let ghostFrame = host.map { cardStack.convert(removedCard.frame, to: $0) } ?? removedCard.frame
+        cardStack.removeArrangedSubview(removedCard)
+        removedCard.removeFromSuperview()
+
+        for (i, card) in cardViews.enumerated() {
+            card.updateIndex(i)
+            card.isSelected = (i == state.selectedIndex)
+        }
+        countLabel.stringValue = "\(clips.count)"
+        emptyLabel.isHidden = !clips.isEmpty
+
+        cardStack.superview?.layoutSubtreeIfNeeded()
+        if !reduceMotion {
+            if let host {
+                removedCard.translatesAutoresizingMaskIntoConstraints = true
+                removedCard.frame = ghostFrame
+                removedCard.alphaValue = 1
+                host.addSubview(removedCard)
+                NSAnimationContext.runAnimationGroup({ context in
+                    context.duration = 0.12
+                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    removedCard.animator().alphaValue = 0
+                }, completionHandler: {
+                    removedCard.removeFromSuperview()
+                    removedCard.alphaValue = 1
+                })
+            }
+            for card in cardViews {
+                guard let old = previousFrames[ObjectIdentifier(card)], let layer = card.layer else { continue }
+                let dx = old.minX - card.frame.minX
+                guard abs(dx) > 0.5 else { continue }
+                let slide = CABasicAnimation(keyPath: "transform.translation.x")
+                slide.fromValue = dx
+                slide.toValue = 0
+                slide.duration = 0.12
+                slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                layer.add(slide, forKey: "deleteSlide")
+            }
+        }
+
+        if state.selectedIndex < cardViews.count {
+            let selected = cardViews[state.selectedIndex]
+            selected.scrollToVisible(selected.bounds.insetBy(dx: -24, dy: 0))
+        }
+
+        scheduleDelete(id: id)
+    }
+
+    private func scheduleDelete(id: String) {
+        deleteQueue.async { [store, weak self] in
+            let succeeded = (try? store.deleteClip(id: id)) != nil
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.pendingDeletedIDs.remove(id)
+                if !succeeded {
+                    self.reloadData()
+                }
+            }
         }
     }
 
@@ -818,8 +948,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             return true
         case .deleteClip:
             guard state.selectedIndex < clips.count else { return true }
-            try? store.deleteClip(id: clips[state.selectedIndex].id)
-            reloadData()
+            deleteClip(id: clips[state.selectedIndex].id)
             return true
         case .moveLeft:
             selectCard(at: state.moveSelection(delta: -1))
@@ -909,8 +1038,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         // Forward Delete or Cmd+Backspace -> delete selected clip
         if (event.keyCode == 117) || (mods == .command && event.keyCode == 51) {
             if state.selectedIndex < clips.count {
-                try? store.deleteClip(id: clips[state.selectedIndex].id)
-                reloadData()
+                deleteClip(id: clips[state.selectedIndex].id)
             }
             return true
         }

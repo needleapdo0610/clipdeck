@@ -311,6 +311,28 @@ public struct DrawerState: Equatable, Sendable {
         selectedIndex = min(max(index, 0), itemsCount - 1)
     }
 
+    /// Removes the item at removedIndex from the in-memory list.
+    /// Deleting the selected card selects the card that slides into its place
+    /// (the next one, or the previous one when the last card is deleted).
+    /// Deleting a card before the selection keeps the same card selected.
+    /// Returns false when the index is out of range.
+    @discardableResult
+    public mutating func removeItem(at removedIndex: Int) -> Bool {
+        guard removedIndex >= 0, removedIndex < itemsCount else { return false }
+        let previousSelected = selectedIndex
+        itemsCount -= 1
+        if itemsCount == 0 {
+            selectedIndex = 0
+        } else if removedIndex < previousSelected {
+            selectedIndex = previousSelected - 1
+        } else if removedIndex == previousSelected {
+            selectedIndex = min(removedIndex, itemsCount - 1)
+        } else {
+            selectedIndex = min(previousSelected, itemsCount - 1)
+        }
+        return true
+    }
+
     public mutating func resetFilters() {
         searchQuery = ""
         activeKindFilter = nil
