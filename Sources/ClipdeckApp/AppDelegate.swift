@@ -152,6 +152,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         CodeShotWindowController.show(saveClip: { [weak self] data, title in self?.saveImage(data, title: title) }, editImage: { [weak self] image in self?.captureManager.openEditor(image: image, title: "Code Shot") })
     }
     private func codeShotFromSelection() {
+        // Read before Clipdeck activates, while the app holding the selection is still frontmost.
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let sourceApp = frontmost?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : frontmost?.localizedName
         var focused: CFTypeRef?
         var selected: CFTypeRef?
         let system = AXUIElementCreateSystemWide()
@@ -164,7 +167,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         switch SelectionCapture.resolve(axText: axText, trusted: AXIsProcessTrusted(), pasteboard: SelectionClipboard(monitor: monitor)) {
         case .text(let text):
             drawer.dismiss(animated: false)
-            CodeShotWindowController.show(initialText: text, saveClip: { [weak self] data, title in self?.saveImage(data, title: title) }, editImage: { [weak self] image in self?.captureManager.openEditor(image: image, title: "Code Shot") })
+            CodeShotWindowController.show(initialText: text, sourceApp: sourceApp, saveClip: { [weak self] data, title in self?.saveImage(data, title: title) }, editImage: { [weak self] image in self?.captureManager.openEditor(image: image, title: "Code Shot") })
         case .needsAccessibility: FloatingToast.show("Clipdeck needs Accessibility access to read the selection. Enable it in System Settings > Privacy & Security > Accessibility.")
         case .none: FloatingToast.show("No text selected")
         }

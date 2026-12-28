@@ -74,7 +74,7 @@ final class CodeShotWindowController: NSWindowController, NSWindowDelegate, NSTe
     private let preview = RoundedCodeShotPreview()
     private let editor = NSScrollView()
     private let language = NSPopUpButton()
-    private let filename = NSTextField(string: "snippet.txt")
+    private let titleField = NSTextField(string: "")
     private let saveClip: (Data, String) -> Void
     private let editImage: (CGImage) -> Void
     private let fills = CanvasFillStyle.allCases.filter { $0 != .auto }
@@ -85,19 +85,25 @@ final class CodeShotWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var numbersOn = false, frameOn = true, editing = false
     private var image: CGImage?
     private var renderWork: DispatchWorkItem?
-    private var titleEdited = false
 
-    static func show(initialText: String? = nil, saveClip: @escaping (Data, String) -> Void, editImage: @escaping (CGImage) -> Void) {
-        let controller = CodeShotWindowController(initialText: initialText, saveClip: saveClip, editImage: editImage)
+    /// `sourceApp` is the app the text was selected in; it becomes the default frame title.
+    static func show(initialText: String? = nil, sourceApp: String? = nil, saveClip: @escaping (Data, String) -> Void, editImage: @escaping (CGImage) -> Void) {
+        let controller = CodeShotWindowController(initialText: initialText, sourceApp: sourceApp, saveClip: saveClip, editImage: editImage)
         open.append(controller); controller.showWindow(nil); NSApp.activate(ignoringOtherApps: true); controller.window?.makeKeyAndOrderFront(nil); controller.window?.makeFirstResponder(nil)
     }
-    private init(initialText: String?, saveClip: @escaping (Data, String) -> Void, editImage: @escaping (CGImage) -> Void) {
+    private init(initialText: String?, sourceApp: String?, saveClip: @escaping (Data, String) -> Void, editImage: @escaping (CGImage) -> Void) {
         self.saveClip = saveClip; self.editImage = editImage
         let window = CodeShotWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 740), styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "New Code Shot"; window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
         window.appearance = NSAppearance(named: .darkAqua); window.contentMinSize = NSSize(width: 900, height: 560); window.center()
         window.setFrameAutosaveName("CodeShotWindow")
         super.init(window: window); window.delegate = self
+        let preferences = CodeShotPreferences.load()
+        themeIndex = CodeTheme.allCases.firstIndex(of: preferences.theme) ?? 0
+        fillIndex = fills.firstIndex(of: preferences.backdrop) ?? fills.firstIndex(of: CodeShotPreferences.defaults.backdrop) ?? 0
+        paddingIndex = CodePadding.allCases.firstIndex(of: preferences.padding) ?? 2
+        numbersOn = preferences.lineNumbers; frameOn = preferences.windowFrame
+        titleField.stringValue = sourceApp ?? ""
         window.shortcut = { [weak self] event in self?.handleShortcut(event) ?? false }
         window.escape = { [weak self] in guard let self else { return }; if self.editing { self.setEditing(false) } else { self.window?.close() } }
         buildUI(); code.string = initialText ?? NSPasteboard.general.string(forType: .string) ?? ""; refresh()
@@ -145,7 +151,6 @@ final class CodeShotWindowController: NSWindowController, NSWindowDelegate, NSTe
             button.tag = index; button.toolTip = theme.title; themeButtons.append(button)
         }
         let colors: [UInt] = [0xA89AC9, 0x497B9A, 0x535C6B, 0xCBB99B, 0x82B8A5, 0xD99179, 0x303D61, 0xAE7766, 0x8D9294, 0x607585, 0xDDD2BE, 0x555B68, 0x626773]
-        fillIndex = fills.firstIndex(of: .rustStone) ?? 0
         for (index, fill) in fills.enumerated() {
             let hex = colors[index]
             let color = NSColor(calibratedRed: CGFloat((hex >> 16) & 255)/255, green: CGFloat((hex >> 8) & 255)/255, blue: CGFloat(hex & 255)/255, alpha: 1)
@@ -160,14 +165,14 @@ final class CodeShotWindowController: NSWindowController, NSWindowDelegate, NSTe
         let paddingPill = row(paddingButtons, spacing: 1); paddingPill.wantsLayer = true; paddingPill.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.05).cgColor; paddingPill.layer?.cornerRadius = 8
         numbersButton = EditorBarButton(style: .icon, symbol: "list.number", target: self, action: #selector(toggleNumbers)); numbersButton.toolTip = "Line numbers"
         frameButton = EditorBarButton(style: .icon, symbol: "macwindow", target: self, action: #selector(toggleFrame)); frameButton.toolTip = "Window frame"
-        filename.delegate = self; filename.font = .systemFont(ofSize: 12); filename.placeholderString = "Title"; filename.isBordered = false; filename.focusRingType = .none
-        filename.drawsBackground = true; filename.wantsLayer = true; filename.layer?.cornerRadius = 6; filename.backgroundColor = NSColor.white.withAlphaComponent(0.06); filename.textColor = .labelColor
-        filename.widthAnchor.constraint(equalToConstant: 120).isActive = true; filename.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        titleField.delegate = self; titleField.font = .systemFont(ofSize: 12); titleField.placeholderString = "Title"; titleField.isBordered = false; titleField.focusRingType = .none
+        titleField.drawsBackground = true; titleField.wantsLayer = true; titleField.layer?.cornerRadius = 6; titleField.backgroundColor = NSColor.white.withAlphaComponent(0.06); titleField.textColor = .labelColor
+        titleField.widthAnchor.constraint(equalToConstant: 120).isActive = true; titleField.heightAnchor.constraint(equalToConstant: 22).isActive = true
         codeButton = EditorBarButton(style: .toggle, symbol: "chevron.left.forwardslash.chevron.right", title: "Edit code", target: self, action: #selector(toggleEditing))
         let annotate = EditorBarButton(style: .labeled, symbol: "pencil.tip", title: "Annotate", target: self, action: #selector(edit)); annotate.toolTip = "Open the image in the annotation editor"
         let save = EditorBarButton(style: .labeled, title: "Save PNG", target: self, action: #selector(saveImage))
         let copy = EditorBarButton(style: .primary, title: "Copy ⌘C", target: self, action: #selector(copyImage)); copy.primaryColor = NSColor(srgbRed: 0.16, green: 0.36, blue: 0.78, alpha: 1)
-        let second = row([label("Padding"), paddingPill, separator(), numbersButton, frameButton, separator(), filename, separator(), codeButton, annotate, save, copy])
+        let second = row([label("Padding"), paddingPill, separator(), numbersButton, frameButton, separator(), titleField, separator(), codeButton, annotate, save, copy])
         let rows = NSStackView(views: [first, second]); rows.orientation = .vertical; rows.alignment = .centerX; rows.spacing = 8
         rows.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14); rows.translatesAutoresizingMaskIntoConstraints = false; bar.addSubview(rows); rows.setHuggingPriority(.required, for: .vertical)
         NSLayoutConstraint.activate([
@@ -185,18 +190,22 @@ final class CodeShotWindowController: NSWindowController, NSWindowDelegate, NSTe
         numbersButton.isActive = numbersOn; frameButton.isActive = frameOn; codeButton.isActive = editing
         codeButton.title = editing ? "Done" : "Edit code"
     }
-    @objc private func selectTheme(_ sender: NSButton) { themeIndex = sender.tag; updateControls(); scheduleRefresh() }
-    @objc private func selectFill(_ sender: NSButton) { fillIndex = sender.tag; updateControls(); scheduleRefresh() }
-    @objc private func selectPadding(_ sender: NSButton) { paddingIndex = sender.tag; updateControls(); scheduleRefresh() }
-    @objc private func toggleNumbers() { numbersOn.toggle(); updateControls(); scheduleRefresh() }
-    @objc private func toggleFrame() { frameOn.toggle(); updateControls(); scheduleRefresh() }
+    @objc private func selectTheme(_ sender: NSButton) { themeIndex = sender.tag; settingsChanged() }
+    @objc private func selectFill(_ sender: NSButton) { fillIndex = sender.tag; settingsChanged() }
+    @objc private func selectPadding(_ sender: NSButton) { paddingIndex = sender.tag; settingsChanged() }
+    @objc private func toggleNumbers() { numbersOn.toggle(); settingsChanged() }
+    @objc private func toggleFrame() { frameOn.toggle(); settingsChanged() }
+    private func settingsChanged() {
+        CodeShotPreferences(theme: CodeTheme.allCases[themeIndex], backdrop: fills[fillIndex], padding: CodePadding.allCases[paddingIndex], lineNumbers: numbersOn, windowFrame: frameOn).save()
+        updateControls(); scheduleRefresh()
+    }
     @objc private func toggleEditing() { setEditing(!editing) }
     private func setEditing(_ value: Bool) {
         editing = value; preview.isHidden = value; editor.isHidden = !value; updateControls()
         if value { highlightCode(); window?.makeFirstResponder(code) } else { window?.makeFirstResponder(nil); refresh() }
     }
     func textDidChange(_ notification: Notification) { scheduleRefresh() }
-    func controlTextDidChange(_ obj: Notification) { if obj.object as? NSTextField === filename { titleEdited = true }; scheduleRefresh() }
+    func controlTextDidChange(_ obj: Notification) { scheduleRefresh() }
     @objc private func changed() { scheduleRefresh() }
     private func scheduleRefresh() { renderWork?.cancel(); let work = DispatchWorkItem { [weak self] in self?.refresh() }; renderWork = work; DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work) }
     private func highlightCode() {
@@ -219,8 +228,7 @@ final class CodeShotWindowController: NSWindowController, NSWindowDelegate, NSTe
         let selected = max(0, language.indexOfSelectedItem), detected = CodeLanguage.detect(code.string)
         language.item(at: 0)?.title = "Auto · \(detected.title)"
         let selectedLanguage = CodeLanguage.allCases[selected]
-        if !titleEdited { filename.stringValue = (selectedLanguage == .auto ? detected : selectedLanguage).filename(for: code.string) }
-        var options = CodeShotOptions(); options.lineNumbers = numbersOn; options.windowFrame = frameOn; options.title = filename.stringValue; options.backdrop = fills[fillIndex]; options.padding = CodePadding.allCases[paddingIndex]
+        var options = CodeShotOptions(); options.lineNumbers = numbersOn; options.windowFrame = frameOn; options.title = titleField.stringValue; options.backdrop = fills[fillIndex]; options.padding = CodePadding.allCases[paddingIndex]
         image = CodeShotRenderer.render(code: code.string, language: selectedLanguage, theme: CodeTheme.allCases[themeIndex], options: options)
         if editing { highlightCode() }
         if preview.image != nil { let transition = CATransition(); transition.type = .fade; transition.duration = 0.18; preview.wantsLayer = true; preview.layer?.add(transition, forKey: "previewFade") }
