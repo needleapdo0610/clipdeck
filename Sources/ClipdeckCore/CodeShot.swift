@@ -223,13 +223,24 @@ public enum CodeShotLayout {
     private static func cjk(_ char: Character) -> Bool {
         char.unicodeScalars.contains { (0x2E80...0x9FFF).contains($0.value) || (0xF900...0xFAFF).contains($0.value) }
     }
+    /// Full-width and CJK punctuation already carries its own side bearing, so it never gets auto-spacing.
+    private static func cjkPunctuation(_ char: Character) -> Bool {
+        let punctuation: Set<Unicode.GeneralCategory> = [
+            .connectorPunctuation, .dashPunctuation, .openPunctuation, .closePunctuation,
+            .initialPunctuation, .finalPunctuation, .otherPunctuation,
+        ]
+        // The full-width tilde is a math symbol rather than punctuation.
+        let symbols: Set<UInt32> = [0xFF5E]
+        return char.unicodeScalars.allSatisfy { punctuation.contains($0.properties.generalCategory) || symbols.contains($0.value) }
+    }
+    private static func latin(_ char: Character) -> Bool { char.isASCII && (char.isLetter || char.isNumber) }
     /// Puts a thin space between adjacent CJK and Latin characters.
     static func spaced(_ text: String) -> String {
         var result = ""
-        let ascii: (Character) -> Bool = { $0.isASCII && ($0.isLetter || $0.isNumber) }
         var previous: Character?
         for char in text {
-            if let previous, (cjk(previous) && ascii(char)) || (ascii(previous) && cjk(char)) { result.append("\u{2009}") }
+            if let previous, !cjkPunctuation(previous), !cjkPunctuation(char),
+               (cjk(previous) && latin(char)) || (latin(previous) && cjk(char)) { result.append("\u{2009}") }
             result.append(char); previous = char
         }
         return result

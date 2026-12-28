@@ -70,9 +70,12 @@ public enum CodeShotNotes {
         return blocks
     }
 
+    /// Continuations of a chained reference: `~N`, `～N`, `、N`, `、#N` and `, #N`.
+    private static let referenceChain = #"(?:\s*[~～]\s*#?\d+|\s*、\s*#?\d+|\s*[,，]\s*#\d+)*"#
+
     /// Splits a line into plain text, ticket or PR references, and `[Area]` tags.
     public static func runs(_ text: String) -> [CodeShotNoteRun] {
-        let pattern = #"\[([^\[\]]+)\]|\b[A-Z][A-Z0-9]*-\d+(?:~\d+)?\b|\b[A-Za-z][\w.-]*#\d+\b|(?<![\w#])#\d+\b"#
+        let pattern = #"\[([^\[\]]+)\]|\b[A-Z][A-Z0-9]*-\d+"# + referenceChain + #"\b|\b[A-Za-z][\w.-]*#\d+"# + referenceChain + #"\b|(?<![\w#])#\d+"# + referenceChain + #"\b"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [CodeShotNoteRun(.text, text)] }
         let ns = text as NSString
         var result: [CodeShotNoteRun] = [], cursor = 0

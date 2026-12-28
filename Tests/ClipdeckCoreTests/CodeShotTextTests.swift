@@ -121,7 +121,7 @@ private let standupSample = """
     #expect(first == [CodeShotNoteRun(.reference, "NOTE-15609"), CodeShotNoteRun(.text, " "), CodeShotNoteRun(.tag, "Book Club"), CodeShotNoteRun(.text, " Enhancement list 評估、開票並完成實作")])
     #expect(CodeShotNotes.runs("開票 NOTE-16974~16981，共 8 張").contains(CodeShotNoteRun(.reference, "NOTE-16974~16981")))
     let pullRequests = CodeShotNotes.runs("PR docs#1483、#1486 已 merge").filter { $0.kind == .reference }.map(\.text)
-    #expect(pullRequests == ["docs#1483", "#1486"])
+    #expect(pullRequests == ["docs#1483、#1486"])
     let ordered = CodeShotNotes.parse("Intro line\n1. first\n2. second")
     #expect(ordered.first == .paragraph(runs: [CodeShotNoteRun(.text, "Intro line")]))
     #expect(ordered.last == .bullet(level: 1, marker: "2.", runs: [CodeShotNoteRun(.text, "second")]))
@@ -153,4 +153,38 @@ private let standupSample = """
     let fallback = CodeShotPreferences.load(from: defaults)
     #expect(fallback.theme == CodeShotPreferences.defaults.theme && fallback.backdrop == CodeShotPreferences.defaults.backdrop)
     #expect(fallback.padding == .l)
+}
+
+@Test func codeShotSpacingSkipsCJKPunctuation() {
+    let thin = "\u{2009}"
+    // Letters and digits on both sides still get the thin space.
+    #expect(CodeShotLayout.spaced("新增Dashboard") == "新增" + thin + "Dashboard")
+    #expect(CodeShotLayout.spaced("Dashboard四張") == "Dashboard" + thin + "四張")
+    #expect(CodeShotLayout.spaced("2026年") == "2026" + thin + "年")
+    // Nothing is inserted next to full-width or CJK punctuation.
+    for mark in ["、", "。", "，", "．", "；", "：", "！", "？", "「", "」", "『", "』", "（", "）", "【", "】", "〈", "〉", "《", "》", "～", "・"] {
+        #expect(CodeShotLayout.spaced("tab" + mark + "Approve") == "tab" + mark + "Approve", "\(mark)")
+        #expect(CodeShotLayout.spaced("權限" + mark + "Export") == "權限" + mark + "Export", "\(mark)")
+        #expect(CodeShotLayout.spaced("Export" + mark + "權限") == "Export" + mark + "權限", "\(mark)")
+        #expect(CodeShotLayout.spaced("中文" + mark + "English") == "中文" + mark + "English", "\(mark)")
+    }
+    // Spaces that are in the source stay as they are.
+    #expect(CodeShotLayout.spaced("Dashboard、 Overview") == "Dashboard、 Overview")
+    #expect(CodeShotLayout.spaced("新增 Dashboard tab、Approve / Export 權限名單、Export all") == "新增 Dashboard tab、Approve / Export 權限名單、Export all")
+}
+
+@Test func codeShotHighlightsChainedReferences() {
+    func references(_ text: String) -> [String] { CodeShotNotes.runs(text).filter { $0.kind == .reference }.map(\.text) }
+    #expect(references("訂閱 NOTE-16975~16980~16981 已 Done") == ["NOTE-16975~16980~16981"])
+    #expect(references("訂閱 NOTE-16975～16980～16981 已 Done") == ["NOTE-16975～16980～16981"])
+    #expect(references("開票 NOTE-16974~16981，共 8 張") == ["NOTE-16974~16981"])
+    #expect(references("NOTE-16975、16980、16981") == ["NOTE-16975、16980、16981"])
+    #expect(references("NOTE-16975、#16980") == ["NOTE-16975、#16980"])
+    #expect(references("PR docs#1483、#1486 已 merge") == ["docs#1483、#1486"])
+    #expect(references("PR docs#1483、 #1486") == ["docs#1483、 #1486"])
+    #expect(references("PR docs#1483, #1486 and #1490") == ["docs#1483, #1486", "#1490"])
+    #expect(references("#1483, #1486") == ["#1483, #1486"])
+    // A comma followed by a plain number is not a reference list.
+    #expect(references("NOTE-16975, 3 items") == ["NOTE-16975"])
+    #expect(references("NOTE-16975~") == ["NOTE-16975"])
 }
