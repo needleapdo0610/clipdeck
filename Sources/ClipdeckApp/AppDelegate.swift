@@ -12,6 +12,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settings = ClipdeckSettings.load()
     private var captureManager: ScreenshotCaptureManager!
     private var statusItem: NSStatusItem!
+    private var translator: SelectionTranslator!
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         // Single-instance guard
@@ -61,6 +62,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         captureManager.onWillOpenEditor = { [weak self] in self?.drawer.dismiss(animated: false) }
         drawer.onEditImage = { [weak self] item in self?.openAnnotationEditor(for: item) }
         drawer.onOCRImage = { [weak self] item in self?.runOCROnItem(item) }
+        translator = SelectionTranslator(monitor: monitor)
         setupStatusItem()
         HotkeyManager.shared.registerDefaultHotkey { [weak self] in
             self?.drawer.toggle()
@@ -178,6 +180,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func captureOCR() { capture(5) }
     private func capture(_ id: UInt32) {
         if id == 6 { codeShotFromSelection(); return }
+        if id == 7 { translator.translateSelection(); return }
         // Keep an open drawer on screen so it is part of the frozen frame and can be captured.
         DispatchQueue.main.async { [weak self] in
             guard let manager = self?.captureManager else { return }

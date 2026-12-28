@@ -9,6 +9,10 @@ echo "==> Building Clipdeck & clipdeck-mcp (release)..."
 cd "$ROOT_DIR"
 swift build -c release --disable-sandbox
 
+# The Translation framework only reports installed language packs when the binary records a recent SDK.
+vtool -set-build-version macos 15.0 27.0 -replace -output "$BUILD_DIR/Clipdeck" "$BUILD_DIR/Clipdeck"
+codesign --remove-signature "$BUILD_DIR/Clipdeck" 2>/dev/null || true
+
 echo "==> Generating procedural AppIcon.icns..."
 ICON_TMP="$(mktemp -d)"
 trap 'rm -rf "$ICON_TMP"' EXIT

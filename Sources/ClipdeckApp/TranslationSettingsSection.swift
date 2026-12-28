@@ -1,0 +1,165 @@
+import AppKit
+import ClipdeckCore
+
+/// The TRANSLATION section of Settings. Owns its controls and persists TranslationSettings separately.
+
+final class TranslationSettingsSection: NSObject, NSTextFieldDelegate {
+    private(set) var settings = TranslationSettings.load()
+    private let onShortcutChanged: () -> Void
+    private let languageA = NSPopUpButton()
+    private let languageB = NSPopUpButton()
+    private let enginePopup = NSPopUpButton()
+    private let baseURLField = NSTextField()
+    private let modelField = NSTextField()
+    private let keyField = NSSecureTextField()
+    private let keyStatus = NSTextField(labelWithString: "")
+    private let recorder: ShortcutRecorderControl
+    private let warning = NSTextField(labelWithString: "")
+    private let providerRows = NSStackView()
+    private let baseURLRow = NSStackView()
+
+    init(onShortcutChanged: @escaping () -> Void) {
+        self.onShortcutChanged = onShortcutChanged
+        recorder = ShortcutRecorderControl(shortcut: TranslationSettings.load().shortcut)
+        super.init()
+    }
+
+    func addViews(to stack: NSStackView, header: NSTextField) {
+        stack.addArrangedSubview(header)
+        let note = NSTextField(wrappingLabelWithString: "Select text in any app and press the shortcut to replace it with its translation. The direction is detected automatically, and line breaks, bullets and indentation are kept.")
+        note.font = NSFont.systemFont(ofSize: 11)
+        note.textColor = NordTheme.secondaryText
+        stack.addArrangedSubview(note)
+        note.widthAnchor.constraint(equalToConstant: 492).isActive = true
+
+        for popup in [languageA, languageB] {
+            popup.addItems(withTitles: TranslationLanguage.all.map(\.name))
+            popup.target = self
+            popup.action = #selector(changed)
+        }
+        languageA.selectItem(at: TranslationLanguage.all.firstIndex { $0.code == settings.languageA } ?? 0)
+        languageB.selectItem(at: TranslationLanguage.all.firstIndex { $0.code == settings.languageB } ?? 1)
+        let langRow = row([label("Languages:"), languageA, label("↔"), languageB])
+        stack.addArrangedSubview(langRow)
+
+        let shortcutLabel = label("Translate selection:")
+        let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let shortcutRow = row([shortcutLabel, spacer, recorder])
+        stack.addArrangedSubview(shortcutRow)
+        recorder.onKeyRecorded = { [weak self] key, modifiers in self?.record(key: key, modifiers: modifiers) }
+        recorder.onClear = { [weak self] in
+            guard let self else { return }
+            self.settings.shortcut.enabled = false
+            self.recorder.shortcut = self.settings.shortcut
+            self.persist()
+        }
+        warning.textColor = NordTheme.amber
+        warning.font = NSFont.systemFont(ofSize: 11)
+        stack.addArrangedSubview(warning)
+
+        enginePopup.addItems(withTitles: TranslationEngine.allCases.map(\.title))
+        enginePopup.selectItem(at: TranslationEngine.allCases.firstIndex(of: settings.engine) ?? 0)
+        enginePopup.target = self
+        enginePopup.action = #selector(engineChanged)
+        stack.addArrangedSubview(row([label("Engine:"), enginePopup]))
+
+        providerRows.orientation = .vertical
+        providerRows.alignment = .leading
+        providerRows.spacing = 8
+        baseURLField.placeholderString = "https://api.openai.com/v1"
+        modelField.placeholderString = "model"
+        for field in [baseURLField, modelField, keyField] { field.delegate = self; field.widthAnchor.constraint(equalToConstant: 250).isActive = true }
+        baseURLField.stringValue = settings.baseURL
+        modelField.stringValue = settings.model
+        baseURLRow.setViews([label("Base URL:"), baseURLField], in: .leading)
+        baseURLRow.orientation = .horizontal; baseURLRow.spacing = 8
+        providerRows.addArrangedSubview(baseURLRow)
+        providerRows.addArrangedSubview(row([label("Model:"), modelField]))
+        keyField.placeholderString = "Stored in Keychain"
+        let saveKey = NSButton(title: "Save Key", target: self, action: #selector(saveKey))
+        providerRows.addArrangedSubview(row([label("API key:"), keyField, saveKey]))
+        keyStatus.font = NSFont.systemFont(ofSize: 11)
+        keyStatus.textColor = NordTheme.secondaryText
+        providerRows.addArrangedSubview(keyStatus)
+        let privacy = NSTextField(wrappingLabelWithString: "Apple On-Device keeps text on this Mac. An AI provider receives the selected text; if it fails or takes longer than 8 seconds, Clipdeck falls back to on-device translation.")
+        privacy.font = NSFont.systemFont(ofSize: 11)
+        privacy.textColor = NordTheme.secondaryText
+        stack.addArrangedSubview(providerRows)
+        stack.addArrangedSubview(privacy)
+        privacy.widthAnchor.constraint(equalToConstant: 492).isActive = true
+        refreshProviderVisibility()
+    }
+
+    var recorderControl: ShortcutRecorderControl { recorder }
+
+    private func label(_ text: String) -> NSTextField {
+        let l = NSTextField(labelWithString: text)
+        l.textColor = NordTheme.primaryText
+        return l
+    }
+
+    private func row(_ views: [NSView]) -> NSStackView {
+        let r = NSStackView(views: views)
+        r.orientation = .horizontal
+        r.spacing = 8
+        r.widthAnchor.constraint(equalToConstant: 492).isActive = true
+        return r
+    }
+
+    private func refreshProviderVisibility() {
+        providerRows.isHidden = settings.engine == .onDevice
+        baseURLRow.isHidden = settings.engine != .openAICompatible
+        modelField.placeholderString = settings.engine.defaultModel
+        if settings.engine != .onDevice {
+            let stored = TranslationKeychain.read(settings.engine) != nil
+            keyStatus.stringValue = stored ? "An API key is saved in the Keychain." : "No API key saved."
+            keyStatus.textColor = stored ? NordTheme.sage : NordTheme.secondaryText
+        }
+    }
+
+    private func persist() {
+        settings.save()
+        onShortcutChanged()
+    }
+
+    @objc private func changed() {
+        settings.languageA = TranslationLanguage.all[max(0, languageA.indexOfSelectedItem)].code
+        settings.languageB = TranslationLanguage.all[max(0, languageB.indexOfSelectedItem)].code
+        settings.baseURL = baseURLField.stringValue.trimmingCharacters(in: .whitespaces)
+        settings.model = modelField.stringValue.trimmingCharacters(in: .whitespaces)
+        if settings.languageA == settings.languageB { warning.stringValue = "Choose two different languages" } else if warning.stringValue == "Choose two different languages" { warning.stringValue = "" }
+        persist()
+    }
+
+    @objc private func engineChanged() {
+        settings.engine = TranslationEngine.allCases[max(0, enginePopup.indexOfSelectedItem)]
+        settings.model = ""
+        settings.baseURL = ""
+        modelField.stringValue = ""
+        baseURLField.stringValue = ""
+        keyField.stringValue = ""
+        refreshProviderVisibility()
+        persist()
+    }
+
+    @objc private func saveKey() {
+        let ok = TranslationKeychain.write(keyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), for: settings.engine)
+        keyField.stringValue = ""
+        refreshProviderVisibility()
+        if !ok { keyStatus.stringValue = "Could not save the API key to the Keychain."; keyStatus.textColor = NordTheme.amber }
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) { changed() }
+
+    private func record(key: UInt32, modifiers: UInt32) {
+        switch TranslationShortcut.validate(keyCode: key, modifiers: modifiers, screenshots: ClipdeckSettings.load().screenshot) {
+        case .valid(let shortcut):
+            settings.shortcut = shortcut
+            recorder.shortcut = shortcut
+            warning.stringValue = ""
+            persist()
+        case .invalid(let reason): warning.stringValue = reason
+        case .conflict(let name): warning.stringValue = "Conflicts with \(name)"
+        }
+    }
+}

@@ -10,6 +10,7 @@ public final class HotkeyManager {
     private var suspended = false
     private var lastSettings = ScreenshotSettings()
     private var onToggle: (() -> Void)?
+    private var translation = TranslationSettings.load()
     private init() {}
     public func registerDefaultHotkey(onToggle: @escaping () -> Void) {
         self.onToggle = onToggle
@@ -45,8 +46,20 @@ public final class HotkeyManager {
             if let old = refs.removeValue(forKey: id) { UnregisterEventHotKey(old) }
             if shortcut.enabled { register(id: id, key: shortcut.keyCode, modifiers: shortcut.modifiers) }
         }
+        registerTranslationHotkey()
         if CodeShotHotkey.conflicts(settings: config) { NSLog("Clipdeck Code Shot hotkey conflicts with another shortcut") }
         else { register(id: 6, key: 46, modifiers: 768) }
+    }
+    public func updateTranslationHotkey() {
+        translation = TranslationSettings.load()
+        guard !suspended else { return }
+        registerTranslationHotkey()
+    }
+    private func registerTranslationHotkey() {
+        if let old = refs.removeValue(forKey: 7) { UnregisterEventHotKey(old) }
+        guard translation.shortcut.enabled else { return }
+        if TranslationShortcut.conflicts(translation: translation, screenshots: lastSettings) { NSLog("Clipdeck translation hotkey conflicts with another shortcut"); return }
+        register(id: 7, key: translation.shortcut.keyCode, modifiers: translation.shortcut.modifiers)
     }
     public func unregister() { refs.values.forEach { UnregisterEventHotKey($0) }; refs.removeAll(); if let handler { RemoveEventHandler(handler); self.handler = nil } }
 }

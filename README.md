@@ -37,6 +37,7 @@ In Settings, enable or disable the four screenshot shortcuts and click a shortcu
 | ⇧⌘3 | Window capture |
 | ⌥⇧⌘S | Scrolling capture |
 | ⌥⇧⌘O | Quick OCR capture |
+| ⇧⌘L | Translate selected text in place |
 | Type anything | Live filter clips and screenshot OCR text |
 | ← / → | Navigate cards |
 | ⏎ | Paste selected clip into previous app |
@@ -46,6 +47,10 @@ In Settings, enable or disable the four screenshot shortcuts and click a shortcu
 | ⌘K | Open Transform & Paste popover |
 | ⌫ / ⌘⌫ | Delete selected clip |
 | Esc / Click outside | Dismiss immediately |
+
+## Translate Selection
+
+Select text in any app and press ⇧⌘L to replace it in place with its translation. The language pair is set in Settings (English ↔ Traditional Chinese by default), and the direction is detected automatically. Line breaks, blank lines, indentation, and list or heading markers are kept exactly; ticket IDs, pull request references, URLs, code, file names, versions, and dates are left unchanged, and Latin-script names inside Chinese text stay as written. Rich text keeps bold, links, and other styling where possible. Translation runs on this Mac with Apple's on-device Translation framework by default; if a language pack is missing, a small notice explains how to download it. Settings can optionally use an OpenAI-compatible endpoint, Anthropic, or Gemini instead, with the API key stored in the Keychain; if the provider fails or takes more than 8 seconds, Clipdeck falls back to on-device translation. The shortcut can be changed or cleared in Settings. Translation needs Accessibility access and is disabled in password fields.
 
 ## Build & Install
 

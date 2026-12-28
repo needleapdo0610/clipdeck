@@ -18,6 +18,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     private let templateField = NSTextField()
     private let templatePreview = NSTextField(labelWithString: "")
     private let axStatusLabel = NSTextField(labelWithString: "")
+    private let translationSection = TranslationSettingsSection { HotkeyManager.shared.updateTranslationHotkey() }
 
     public init(settings: ClipdeckSettings, onSettingsChanged: @escaping (ClipdeckSettings) -> Void) {
         self.settings = settings
@@ -106,8 +107,8 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
             stack.addArrangedSubview(row); row.widthAnchor.constraint(equalToConstant: 492).isActive = true
             recorder.onRecordingStateChanged = { [weak self, weak recorder] recording in
                 guard let self else { return }
-                if recording { self.recorders.filter { $0 !== recorder }.forEach { $0.stopRecording() } }
-                HotkeyManager.shared.setSuspended(self.recorders.contains(where: \.isRecording))
+                if recording { self.recorders.filter { $0 !== recorder }.forEach { $0.stopRecording() }; self.translationSection.recorderControl.stopRecording() }
+                HotkeyManager.shared.setSuspended(self.recorders.contains(where: \.isRecording) || self.translationSection.recorderControl.isRecording)
             }
             recorder.onKeyRecorded = { [weak self] key, modifiers in self?.record(key: key, modifiers: modifiers, action: action) }
             recorder.onClear = { [weak self] in guard let self else { return }; self.settings.screenshot[action].enabled = false; self.refreshShortcuts(); self.persistShortcuts() }
@@ -129,6 +130,13 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         templateRow.addArrangedSubview(NSTextField(labelWithString: "Filename template:")); templateRow.addArrangedSubview(templateField)
         stack.addArrangedSubview(templateRow); templateRow.widthAnchor.constraint(equalToConstant: 492).isActive = true
         templatePreview.font = NordTheme.monoFont(size: 10); templatePreview.textColor = NordTheme.secondaryText; stack.addArrangedSubview(templatePreview); updateTemplatePreview()
+
+        translationSection.addViews(to: stack, header: sectionHeader("TRANSLATION"))
+        translationSection.recorderControl.onRecordingStateChanged = { [weak self] recording in
+            guard let self else { return }
+            if recording { self.recorders.forEach { $0.stopRecording() } }
+            HotkeyManager.shared.setSuspended(self.translationSection.recorderControl.isRecording || self.recorders.contains(where: \.isRecording))
+        }
 
         // Accessibility
         let axBlock = NSStackView()
@@ -259,8 +267,8 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         }
     }
     @objc private func resetShortcuts() { settings.screenshot.resetShortcutsToDefaults(); shortcutWarning.stringValue = ""; refreshShortcuts(); persistShortcuts() }
-    public func windowWillClose(_ notification: Notification) { recorders.forEach { $0.stopRecording() } }
-    public func windowDidResignKey(_ notification: Notification) { recorders.forEach { $0.stopRecording() } }
+    public func windowWillClose(_ notification: Notification) { recorders.forEach { $0.stopRecording() }; translationSection.recorderControl.stopRecording() }
+    public func windowDidResignKey(_ notification: Notification) { recorders.forEach { $0.stopRecording() }; translationSection.recorderControl.stopRecording() }
 
     public func windowDidBecomeKey(_ notification: Notification) {
         refreshAccessibilityStatus()
