@@ -52,9 +52,10 @@ final class TranslationHUD: NSObject {
     private let textView = NSTextView()
     private let noteLabel = NSTextField(labelWithString: "")
     private var buttonGlass: [CardButton: NSView] = [:]
-    private let copyButton = CardButton(title: "Copy")
-    private let replaceButton = CardButton(title: "Replace")
-    private let originalButton = CardButton(title: "Show original")
+    private let headerCopyButton = CardButton(title: "")
+    private let headerReplaceButton = CardButton(title: "")
+    private let headerOriginalButton = CardButton(title: "")
+    private let copiedLabel = NSTextField(labelWithString: "已複製")
     private let root = CardRootView()
     private var keyMonitor: Any?
     private var clickMonitor: Any?
@@ -143,20 +144,75 @@ final class TranslationHUD: NSObject {
         if busy { spinner.frame = NSRect(x: swapButton.frame.minX - 22, y: swapButton.frame.minY + 2, width: 16, height: 16) }
     }
 
-    func hide() {
+    func hide() { hide(immediately: false) }
+
+    /// immediately orders the panel out now, so it cannot stay key while a paste is posted.
+    func hide(immediately: Bool) {
         hideGeneration += 1
         guard visible, let panel else { removeMonitors(); return }
         visible = false
         isCard = false
         draggedTopLeft = nil
         removeMonitors()
-        // Order out on the next run-loop turn, never in the middle of a window transaction.
-        DispatchQueue.main.async { [weak panel] in panel?.orderOut(nil) }
+        if immediately {
+            panel.orderOut(nil)
+        } else {
+            // Order out on the next run-loop turn, never in the middle of a window transaction.
+            DispatchQueue.main.async { [weak panel] in panel?.orderOut(nil) }
+        }
     }
 
     var isVisible: Bool { visible }
 
     // MARK: Layout
+
+    /// Renders tab-separated rows as a real NSTextTable grid with hairline borders and cell padding.
+    static func tableText(_ text: String, color: NSColor, dark: Bool) -> NSAttributedString {
+        let rows = text.components(separatedBy: "\n").map { $0.components(separatedBy: "\t") }
+        let columns = rows.map(\.count).max() ?? 0
+        guard columns >= 2 else {
+            return NSAttributedString(string: text, attributes: [.font: NordTheme.sansFont(size: 12.5), .foregroundColor: color])
+        }
+        let table = NSTextTable()
+        table.numberOfColumns = columns
+        table.collapsesBorders = true
+        table.hidesEmptyCells = false
+        table.layoutAlgorithm = .automaticLayoutAlgorithm
+
+        let borderColor = dark ? NSColor.white.withAlphaComponent(0.14) : NSColor.black.withAlphaComponent(0.12)
+        let headerBg = dark ? NSColor.white.withAlphaComponent(0.08) : NSColor.black.withAlphaComponent(0.05)
+        let stripeBg = dark ? NSColor.white.withAlphaComponent(0.025) : NSColor.black.withAlphaComponent(0.02)
+        let bodyFont = NordTheme.sansFont(size: 12.5, weight: .regular)
+        let headerFont = NordTheme.sansFont(size: 12.5, weight: .semibold)
+
+        let out = NSMutableAttributedString()
+        for (r, row) in rows.enumerated() {
+            for c in 0..<columns {
+                let cellText = c < row.count ? row[c] : ""
+                let block = NSTextTableBlock(table: table, startingRow: r, rowSpan: 1, startingColumn: c, columnSpan: 1)
+                block.setWidth(0.75, type: .absoluteValueType, for: .border)
+                block.setBorderColor(borderColor)
+                block.setWidth(8, type: .absoluteValueType, for: .padding, edge: .minX)
+                block.setWidth(8, type: .absoluteValueType, for: .padding, edge: .maxX)
+                block.setWidth(5, type: .absoluteValueType, for: .padding, edge: .minY)
+                block.setWidth(5, type: .absoluteValueType, for: .padding, edge: .maxY)
+                if r == 0 {
+                    block.backgroundColor = headerBg
+                } else if r % 2 == 0 {
+                    block.backgroundColor = stripeBg
+                }
+                let para = NSMutableParagraphStyle()
+                para.textBlocks = [block]
+                para.lineSpacing = 2.5
+                out.append(NSAttributedString(string: cellText + "\n", attributes: [
+                    .font: r == 0 ? headerFont : bodyFont,
+                    .foregroundColor: color,
+                    .paragraphStyle: para
+                ]))
+            }
+        }
+        return out
+    }
 
     private func layoutCard(_ panel: NSPanel) {
         guard let content else { return }
@@ -179,11 +235,15 @@ final class TranslationHUD: NSObject {
             let lines = TranslationLayout.split(shown)
             attributed = TranslationCardTypesetting.attributed(lines: lines, bodies: lines.map(\.body), style: style)
         }
-        textView.textStorage?.setAttributedString(attributed)
+        if shown.contains("\t") {
+            textView.textStorage?.setAttributedString(Self.tableText(shown, color: style.text, dark: dark))
+        } else {
+            textView.textStorage?.setAttributedString(attributed)
+        }
 
         let inset: CGFloat = 16
         let headerHeight: CGFloat = 40
-        let footerHeight: CGFloat = 44
+        let footerHeight: CGFloat = 14
         let noteHeight: CGFloat = content.note == nil ? 0 : 20
         // Width follows the longest line, within limits.
         let longest = shown.components(separatedBy: "\n").map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
@@ -213,8 +273,8 @@ final class TranslationHUD: NSObject {
         header.sizeToFit()
         grip.frame = NSRect(x: inset, y: height - headerHeight + 12, width: 10, height: 16)
         header.frame = NSRect(x: inset + 18, y: height - headerHeight + (headerHeight - header.frame.height) / 2 - 2, width: width - 140, height: header.frame.height)
-        closeButton.frame = NSRect(x: width - inset - 24, y: height - headerHeight + 7, width: 24, height: 24)
-        swapButton.frame = NSRect(x: width - inset - 54, y: height - headerHeight + 7, width: 26, height: 24)
+        closeButton.frame = NSRect(x: width - inset - 28, y: height - headerHeight + 6, width: 28, height: 28)
+        swapButton.frame = NSRect(x: width - inset - 60, y: height - headerHeight + 6, width: 28, height: 28)
         swapButton.isHidden = !content.canSwap
         swapButton.toolTip = "Translate the other way"
 
@@ -226,16 +286,8 @@ final class TranslationHUD: NSObject {
         noteLabel.isHidden = content.note == nil
         noteLabel.frame = NSRect(x: inset, y: footerHeight - 2, width: width - inset * 2, height: 16)
 
-        var x = inset
-        copyButton.sizeToFit()
-        copyButton.frame = NSRect(x: x, y: 10, width: 84, height: 26)
-        x = copyButton.frame.maxX + 8
-        replaceButton.isHidden = !content.canReplace
-        replaceButton.frame = NSRect(x: x, y: 10, width: 84, height: 26)
-        originalButton.title = showingOriginal ? "Show translation" : "Show original"
-        originalButton.sizeToFit()
-        let ow: CGFloat = 116
-        originalButton.frame = NSRect(x: width - inset - ow, y: 10, width: ow, height: 26)
+        // Actions live in the header as compact icon buttons.
+        layoutHeaderActions(width: width, height: height, headerHeight: headerHeight, inset: inset, canReplace: content.canReplace)
 
         var frame = TranslationCardPlacement.frame(selection: selection, mouse: mouse, size: NSSize(width: width, height: height), screen: screen)
         if let topLeft = draggedTopLeft {
@@ -244,6 +296,23 @@ final class TranslationHUD: NSObject {
         syncButtonGlass()
         present(panel, frame: frame)
         setCardBusy(false)
+    }
+
+    private func layoutHeaderActions(width: CGFloat, height: CGFloat, headerHeight: CGFloat, inset: CGFloat, canReplace: Bool) {
+        let y = height - headerHeight + 6
+        var right = swapButton.isHidden ? closeButton.frame.minX : swapButton.frame.minX
+        for b in [headerOriginalButton, headerReplaceButton, headerCopyButton] {
+            if b === headerReplaceButton && !canReplace { b.isHidden = true; continue }
+            b.isHidden = false
+            right -= 32
+            b.frame = NSRect(x: right, y: y, width: 28, height: 28)
+        }
+        headerOriginalButton.image = NSImage(systemSymbolName: showingOriginal ? "character.bubble" : "eye", accessibilityDescription: showingOriginal ? "Show translation" : "Show original")
+        headerOriginalButton.toolTip = showingOriginal ? "Show translation (O)" : "Show original (O)"
+        copiedLabel.sizeToFit()
+        copiedLabel.frame.origin = NSPoint(x: headerCopyButton.frame.minX - copiedLabel.frame.width - 6, y: y + 6)
+        let titleMaxWidth = max(60, (copiedLabel.isHidden ? headerCopyButton.frame.minX : copiedLabel.frame.minX) - (inset + 24))
+        header.frame.size.width = min(header.frame.width, titleMaxWidth)
     }
 
     /// Keeps each button's glass capsule aligned with the button, and hides it when the button is hidden.
@@ -300,7 +369,8 @@ final class TranslationHUD: NSObject {
 
     private func setCardViews(hidden: Bool) {
         defer { syncButtonGlass() }
-        for v in [grip, header, swapButton, closeButton, scroll, noteLabel, copyButton, replaceButton, originalButton] as [NSView] { v.isHidden = hidden }
+        for v in [grip, header, swapButton, closeButton, scroll, noteLabel, headerCopyButton, headerReplaceButton, headerOriginalButton] as [NSView] { v.isHidden = hidden }
+        if hidden { copiedLabel.isHidden = true }
     }
 
     private func ensurePanel() -> NSPanel {
@@ -356,15 +426,26 @@ final class TranslationHUD: NSObject {
         noteLabel.textColor = .secondaryLabelColor
         noteLabel.lineBreakMode = .byTruncatingTail
 
-        copyButton.target = self; copyButton.action = #selector(copyTapped); copyButton.prominent = true
-        replaceButton.target = self; replaceButton.action = #selector(replaceTapped)
-        originalButton.target = self; originalButton.action = #selector(originalTapped)
+        for (b, symbol, tip, action) in [
+            (headerCopyButton, "doc.on.doc", "Copy (⌘C)", #selector(copyTapped)),
+            (headerReplaceButton, "arrow.uturn.down", "Replace selection (⌘↩)", #selector(replaceTapped)),
+            (headerOriginalButton, "eye", "Show original (O)", #selector(originalTapped))
+        ] {
+            b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)
+            b.imagePosition = .imageOnly
+            b.toolTip = tip
+            b.target = self
+            b.action = action
+        }
+        copiedLabel.font = NordTheme.sansFont(size: 11, weight: .medium)
+        copiedLabel.textColor = .systemGreen
+        copiedLabel.isHidden = true
         swapButton.target = self; swapButton.action = #selector(swapTapped)
         closeButton.target = self; closeButton.action = #selector(closeTapped)
 
-        for v in [capsuleLabel, spinner, grip, header, swapButton, closeButton, scroll, noteLabel, copyButton, replaceButton, originalButton] as [NSView] { root.addSubview(v) }
+        for v in [capsuleLabel, spinner, grip, header, copiedLabel, headerCopyButton, headerReplaceButton, headerOriginalButton, swapButton, closeButton, scroll, noteLabel] as [NSView] { root.addSubview(v) }
         if #available(macOS 26.0, *) {
-            for b in [copyButton, replaceButton, originalButton, swapButton, closeButton] {
+            for b in [headerCopyButton, headerReplaceButton, headerOriginalButton, swapButton, closeButton] {
                 let g = NSGlassEffectView()
                 g.style = .regular
                 if #available(macOS 27.0, *) { g.effectIsInteractive = true }
@@ -383,8 +464,15 @@ final class TranslationHUD: NSObject {
     @objc private func copyTapped() {
         guard let content else { return }
         onCopy?(showingOriginal ? content.original : content.translated)
-        copyButton.title = "Copied"
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.copyButton.title = "Copy" }
+        headerCopyButton.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Copied")
+        headerCopyButton.contentTintColor = .systemGreen
+        copiedLabel.isHidden = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self else { return }
+            self.headerCopyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy")
+            self.headerCopyButton.contentTintColor = nil
+            self.copiedLabel.isHidden = true
+        }
     }
 
     @objc private func replaceTapped() { onReplace?() }
@@ -415,6 +503,13 @@ final class TranslationHUD: NSObject {
                 return event
             }
             if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "c", self.panel?.isKeyWindow == true, self.copyFromKeyboard() { return nil }
+            if event.modifierFlags.contains(.command), event.keyCode == 36, self.headerReplaceButton.isHidden == false, self.content?.canReplace == true {
+                self.replaceTapped(); return nil
+            }
+            if event.modifierFlags.intersection([.command, .option, .control]).isEmpty, event.charactersIgnoringModifiers?.lowercased() == "o",
+               self.panel?.isKeyWindow == true, self.textView.window?.firstResponder !== self.textView || self.textView.selectedRange().length == 0 {
+                self.originalTapped(); return nil
+            }
             return event
         }
         // Esc while another app is active reaches this global monitor; it closes the card only while the pointer is over it.

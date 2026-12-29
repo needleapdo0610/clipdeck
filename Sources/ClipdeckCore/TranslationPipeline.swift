@@ -44,7 +44,9 @@ public enum TranslationPipeline {
     public static func translate(_ text: String, settings: TranslationSettings, using translator: SegmentTranslator, direction: (source: String, target: String)? = nil, progress: (@Sendable (TranslationProgress) -> Void)? = nil) async throws -> TranslationOutput {
         let (source, target) = direction ?? TranslationDirection.resolve(text: text, languageA: settings.languageA, languageB: settings.languageB)
         let lines = TranslationLayout.split(text)
-        // Latin words embedded in Chinese text are names or terms; keep them. English source text must stay translatable.
+        // For zh -> en, pass ordinary embedded Latin words inline so NMT keeps natural grammar;
+        // verify afterwards that every Latin word survived and fall back to masked translation if any was altered.
+        let verifyInlineLatin = source.hasPrefix("zh") && target.hasPrefix("en")
         let keepLatin = source.hasPrefix("zh")
         var bodies = lines.map(\.body)
         var masks: [Int: MaskedText] = [:]
@@ -52,7 +54,7 @@ public enum TranslationPipeline {
         for (i, line) in lines.enumerated() where line.translatable {
             // "[Yesterday / 昨天完成事項]" already names the section in both languages; translating it would duplicate one side.
             if TranslationLayout.isBilingualHeading(line.body, source: source, target: target) { continue }
-            let masked = TranslationLayout.mask(line.body, keepLatin: keepLatin, keepHan: !keepLatin && target.hasPrefix("zh"))
+            let masked = TranslationLayout.mask(line.body, keepLatin: keepLatin, keepHan: !keepLatin && target.hasPrefix("zh"), keepLowercaseLatin: !verifyInlineLatin)
             guard TranslationLayout.needsTranslation(masked.text) else { continue }
             masks[i] = masked
             batch.append(masked.text)
@@ -89,6 +91,21 @@ public enum TranslationPipeline {
         }
         bodies = bodies.map { TranslationLayout.fixPunctuationSpacing($0, source: source, target: target) }
         bodies = await repairLeftovers(bodies, lines: lines, masks: masks, translator, source, target)
+        if verifyInlineLatin {
+            for i in lines.indices where masks[i] != nil {
+                if !TranslationLayout.preservedLatinWords(source: lines[i].body, translated: bodies[i]) {
+                    let strictMask = TranslationLayout.mask(lines[i].body, keepLatin: true)
+                    if let fallback = try? await pieceFallback(strictMask, translator, source, target) {
+                        bodies[i] = TranslationLayout.fixPunctuationSpacing(fallback, source: source, target: target)
+                    }
+                }
+            }
+        }
+        for i in lines.indices where masks[i] != nil {
+            if TranslationLayout.isLowConfidence(source: lines[i].body, translated: bodies[i], sourceLang: source, targetLang: target) {
+                bodies[i] = lines[i].body
+            }
+        }
         return TranslationOutput(text: TranslationLayout.assemble(lines, bodies: bodies), bodies: bodies, lines: lines, source: source, target: target)
     }
 

@@ -188,7 +188,7 @@ public enum TranslationLayout {
     static func regex(_ pattern: String) -> NSRegularExpression { try! NSRegularExpression(pattern: pattern) }
 
     /// Replaces protected tokens with ⟦n⟧ placeholders. `keepLatin` also protects Latin-script words and names.
-    public static func mask(_ body: String, keepLatin: Bool, keepHan: Bool = false) -> MaskedText {
+    public static func mask(_ body: String, keepLatin: Bool, keepHan: Bool = false, keepLowercaseLatin: Bool = true) -> MaskedText {
         let ns = body as NSString
         let full = NSRange(location: 0, length: ns.length)
         var taken = IndexSet()
@@ -201,7 +201,7 @@ public enum TranslationLayout {
         for p in protectedPatterns { regex(p).enumerateMatches(in: body, range: full) { m, _, _ in if let m { take(m.range) } } }
         if keepLatin {
             for p in latinKeepPatterns { regex(p).enumerateMatches(in: body, range: full) { m, _, _ in if let m { take(m.range) } } }
-            maskLatinWords(ns, taken: &taken, ranges: &ranges)
+            maskLatinWords(ns, taken: &taken, ranges: &ranges, includeLowercase: keepLowercaseLatin)
         }
         if keepLatin { ranges = mergeLatinRuns(ranges, in: ns) }
         if keepHan {
@@ -224,12 +224,13 @@ public enum TranslationLayout {
 
     /// Protects Latin words, but leaves an English sentence translatable: a capitalized word that
     /// starts a sentence and is followed by a lowercase word is treated as ordinary English.
-    static func maskLatinWords(_ ns: NSString, taken: inout IndexSet, ranges: inout [NSRange]) {
+    static func maskLatinWords(_ ns: NSString, taken: inout IndexSet, ranges: inout [NSRange], includeLowercase: Bool = true) {
         let word = regex(#"[A-Za-z][A-Za-z'’-]*"#)
         let full = NSRange(location: 0, length: ns.length)
         let matches = word.matches(in: ns as String, range: full).map { $0.range }.filter { !taken.intersects(integersIn: $0.location..<($0.location + $0.length)) }
         for (k, r) in matches.enumerated() {
             let w = ns.substring(with: r)
+            if !includeLowercase, let first = w.first, first.isLowercase, w.allSatisfy({ !$0.isUppercase }) { continue }
             let capitalized = w.first!.isUppercase && w.dropFirst().allSatisfy { !$0.isUppercase }
             if capitalized && startsSentence(ns, at: r.location) {
                 let next = k + 1 < matches.count ? matches[k + 1] : nil
@@ -374,5 +375,50 @@ public enum TranslationLayout {
     public static func assemble(_ lines: [TranslationLine], bodies: [String]) -> String {
         guard lines.count == bodies.count else { return lines.map { $0.prefix + $0.body + $0.suffix + $0.ending }.joined() }
         return zip(lines, bodies).map { $0.prefix + $1 + $0.suffix + $0.ending }.joined()
+    }
+
+    /// Latin words in a string (2+ ASCII letters), used to verify embedded English words survive zh->en translation.
+    public static func latinWords(in text: String) -> [String] {
+        let ns = text as NSString
+        let matches = regex(#"[A-Za-z][A-Za-z'’-]{1,}"#).matches(in: text, range: NSRange(location: 0, length: ns.length))
+        return matches.map { ns.substring(with: $0.range) }
+    }
+
+    /// True when every Latin word from source still appears in translated (case-insensitive).
+    public static func preservedLatinWords(source: String, translated: String) -> Bool {
+        let words = latinWords(in: source)
+        guard !words.isEmpty else { return true }
+        let lower = translated.lowercased()
+        return words.allSatisfy { lower.contains($0.lowercased()) }
+    }
+
+    /// Heuristic guard for garbled or low-confidence engine output (empty, leaked placeholders,
+    /// degenerate word repetition, or mostly untranslated source script).
+    public static func isLowConfidence(source: String, translated: String, sourceLang: String, targetLang: String) -> Bool {
+        let trimmed = translated.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        if trimmed.contains(open) || trimmed.contains(close) { return true }
+        let words = trimmed.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        if words.count >= 4 {
+            var run = 1
+            for i in 1..<words.count {
+                if words[i] == words[i - 1] {
+                    run += 1
+                    if run >= 4 {
+                        let repeated = String(repeating: words[i] + " ", count: 3).trimmingCharacters(in: .whitespaces)
+                        if !source.lowercased().contains(repeated) { return true }
+                    }
+                } else {
+                    run = 1
+                }
+            }
+        }
+        if sourceLang.hasPrefix("zh") && !targetLang.hasPrefix("zh") {
+            let scalars = trimmed.unicodeScalars
+            let hanCount = scalars.filter(isHan).count
+            let latinCount = scalars.filter(isLatinLetter).count
+            if hanCount >= 2 && latinCount == 0 { return true }
+        }
+        return false
     }
 }

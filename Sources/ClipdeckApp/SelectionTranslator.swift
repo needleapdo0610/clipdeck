@@ -26,7 +26,7 @@ final class SelectionTranslator {
 
     init(monitor: ClipboardMonitor) {
         self.monitor = monitor
-        hud.onCopy = { [weak self] text in self?.copyToPasteboard(text) }
+        hud.onCopy = { [weak self] text in self?.copyStructured(text) }
         hud.onReplace = { [weak self] in self?.replaceFromCard() }
         hud.onSwap = { [weak self] in self?.swapFromCard() }
         hud.onClose = { [weak self] in self?.card = nil }
@@ -121,13 +121,21 @@ final class SelectionTranslator {
                         hud.hide()
                     }
                     return
-                case .unchanged, .failed:
+                case .failed:
                     break
                 }
             }
             // Not editable, unknown, preview requested, or the in-place write did not take: show the card.
             let canReplace = editability != .readOnly
-            card = CardState(element: element, selection: selection, result: result, settings: settings, bounds: bounds, mouse: mouse, canReplace: canReplace)
+            var structured = result
+            if let structure = await detectStructure(selection, bounds: bounds) {
+                structured.originalStructure = structure
+                if let translated = await translateStructure(structure, settings: settings, like: result) {
+                    structured.translatedStructure = translated
+                    structured.output.text = translated.plainText
+                }
+            }
+            card = CardState(element: element, selection: selection, result: structured, settings: settings, bounds: bounds, mouse: mouse, canReplace: canReplace)
             hud.showCard(cardContent(card!), selection: bounds, mouse: mouse)
             NSLog("Clipdeck translated selection to card in %.2fs", Date().timeIntervalSince(started))
         } catch TranslationFailure.languagePackMissing(let source, let target) {
@@ -145,11 +153,11 @@ final class SelectionTranslator {
 
     private func cardContent(_ state: CardState) -> TranslationHUD.CardContent {
         let lines = state.result.output.lines
-        return TranslationHUD.CardContent(original: state.selection.text, translated: state.result.output.text,
+        return TranslationHUD.CardContent(original: state.result.originalStructure?.plainText ?? state.selection.text, translated: state.result.output.text,
                                    source: state.result.output.source, target: state.result.output.target,
                                    note: state.result.note, canReplace: state.canReplace, canSwap: true,
                                    translatedLines: lines, translatedBodies: state.result.output.bodies,
-                                   originalLines: TranslationLayout.split(state.selection.text), pending: nil, progress: nil)
+                                   originalLines: state.result.originalStructure == nil ? TranslationLayout.split(state.selection.text) : nil, pending: nil, progress: nil)
     }
 
     // MARK: Card actions
@@ -160,9 +168,34 @@ final class SelectionTranslator {
         board.setString(text, forType: .string)
     }
 
+    /// Copies the shown text; for a table also puts an HTML table and RTF on the pasteboard.
+    private func copyStructured(_ text: String) {
+        guard let state = card else { copyToPasteboard(text); return }
+        let structure: TextStructure?
+        let originalShown = state.result.originalStructure?.plainText ?? state.selection.text
+        if text == state.selection.text || text == originalShown { structure = state.result.originalStructure }
+        else if text == state.result.output.text { structure = state.result.translatedStructure }
+        else { structure = nil }
+        guard case .table? = structure, let structure else { copyToPasteboard(text); return }
+        let board = NSPasteboard.general
+        board.clearContents()
+        let item = NSPasteboardItem()
+        item.setString(structure.plainText, forType: .string)
+        let html = "<html><body>\(structure.html)</body></html>"
+        item.setString(html, forType: .html)
+        if let data = html.data(using: .utf8),
+           let attributed = NSAttributedString(html: data, documentAttributes: nil),
+           let rtf = attributed.rtf(from: NSRange(location: 0, length: attributed.length), documentAttributes: [:]) {
+            item.setData(rtf, forType: .rtf)
+        }
+        board.writeObjects([item])
+        monitor.discardCurrentChange()
+    }
+
     private func replaceFromCard() {
         guard let state = card, state.canReplace else { return }
-        hud.hide()
+        // Close the card now so it cannot be the key window when the paste shortcut is posted.
+        hud.hide(immediately: true)
         card = nil
         // Paste on the next turn, after the card has closed.
         DispatchQueue.main.async { [weak self] in
@@ -170,9 +203,9 @@ final class SelectionTranslator {
             Task { @MainActor in
                 switch await self.replace(state.result, in: state.element, selection: state.selection) {
                 case .replaced: break
-                case .unchanged, .failed:
+                case .failed(let failure):
                     self.copyToPasteboard(state.result.output.text)
-                    self.hud.show("Could not replace the selection. The translation is on the clipboard.", spinning: false, near: state.mouse, selection: state.bounds, autoHide: 3)
+                    self.hud.show(failure.message, spinning: false, near: state.mouse, selection: state.bounds, autoHide: 4)
                 }
             }
         }
@@ -205,6 +238,45 @@ final class SelectionTranslator {
         var output: TranslationOutput
         var rich: NSAttributedString?
         var note: String?
+        /// Layout of the source (table, list, paragraphs) and its translation, when structure was found.
+        var originalStructure: TextStructure?
+        var translatedStructure: TextStructure?
+    }
+
+    /// Finds the source layout: OCR boxes of the selection on screen first, then the copied text itself.
+    private func detectStructure(_ selection: Selection, bounds: NSRect?) async -> TextStructure? {
+        if let bounds, let fragments = await SelectionLayoutOCR.fragments(in: bounds), fragments.count >= 2 {
+            let structure = TranslationStructure.reconstruct(fragments)
+            if case .paragraphs(let p) = structure, p.flatMap({ $0 }).count <= 1 {
+                // Single run: nothing structural.
+            } else {
+                return structure
+            }
+        }
+        let fallback = TranslationStructure.reconstruct(plainText: selection.text)
+        switch fallback {
+        case .table, .list: return fallback
+        case .paragraphs(let p): return p.count > 1 || (p.first?.count ?? 0) > 1 ? fallback : nil
+        }
+    }
+
+    /// Translates each cell or line through TranslationPipeline (keeping Latin tokens and repairing leftovers)
+    /// and rebuilds the same structure.
+    private func translateStructure(_ structure: TextStructure, settings: TranslationSettings, like result: Result) async -> TextStructure? {
+        let units = structure.units
+        guard !units.isEmpty else { return nil }
+        let source = result.output.source, target = result.output.target
+        let translator: SegmentTranslator
+        if settings.engine != .onDevice, let key = TranslationKeychain.read(settings.engine), !key.isEmpty || isLocal(settings.effectiveBaseURL) {
+            translator = RemoteTranslator(engine: settings.engine, baseURL: settings.effectiveBaseURL, model: settings.effectiveModel, apiKey: key)
+        } else {
+            translator = OnDeviceTranslator()
+        }
+        let joined = units.map { $0.replacingOccurrences(of: "\n", with: " ") }.joined(separator: "\n")
+        guard let output = try? await TranslationPipeline.translate(joined, settings: settings, using: translator, direction: (source: source, target: target)),
+              output.bodies.count == units.count else { return nil }
+        let rebuilt = zip(output.lines, output.bodies).map { $0.prefix + $1 + $0.suffix }
+        return structure.replacingUnits(rebuilt)
     }
 
     private func translate(_ selection: Selection, settings: TranslationSettings, progress: (@Sendable (TranslationProgress) -> Void)? = nil) async throws -> Result {
@@ -399,6 +471,17 @@ final class SelectionTranslator {
         var rich: NSAttributedString?
         /// True when the text came from the pasteboard copy, which may carry RTF/HTML.
         var copied: Bool
+        /// Selected range at capture time, used to restore a selection the app dropped.
+        var range: CFRange? = nil
+    }
+
+    private func selectedRange(_ element: AXUIElement) -> CFRange? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        guard AXValueGetValue(unsafeBitCast(value, to: AXValue.self), .cfRange, &range) else { return nil }
+        return range
     }
 
     private func focusedElement() -> AXUIElement? {
@@ -444,12 +527,18 @@ final class SelectionTranslator {
         // Copy once so rich formatting (RTF/HTML) is available; the pasteboard is restored and not recorded.
         if let copied = copySelection() {
             if let axText, !axText.isEmpty, copied.text != axText, copied.text.trimmingCharacters(in: .whitespacesAndNewlines) != axText.trimmingCharacters(in: .whitespacesAndNewlines) {
-                return Selection(text: axText, rich: nil, copied: false)
+                var s = Selection(text: axText, rich: nil, copied: false)
+                s.range = selectedRange(element)
+                return s
             }
-            return copied
+            var c = copied
+            c.range = selectedRange(element)
+            return c
         }
         guard let axText, !axText.isEmpty else { return nil }
-        return Selection(text: axText, rich: nil, copied: false)
+        var s = Selection(text: axText, rich: nil, copied: false)
+        s.range = selectedRange(element)
+        return s
     }
 
     /// Waits briefly for the shortcut's modifiers to be released, so a held Shift does not turn ⌘C into ⌘⇧C.
@@ -504,7 +593,7 @@ final class SelectionTranslator {
 
     // MARK: Replacing
 
-    enum ReplaceOutcome { case replaced, unchanged, failed }
+    enum ReplaceOutcome { case replaced, failed(ReplaceFailure) }
 
     private func currentSelection(_ element: AXUIElement) -> String? {
         var value: CFTypeRef?
@@ -512,19 +601,81 @@ final class SelectionTranslator {
         return value as? String
     }
 
-    private func replace(_ result: Result, in element: AXUIElement, selection: Selection) async -> ReplaceOutcome {
-        if let now = currentSelection(element), !now.isEmpty, now != selection.text { return .failed }
-        if result.rich == nil, settable(element, kAXSelectedTextAttribute) == true,
-           AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, result.output.text as CFString) == .success {
-            // Confirm the write took; some apps report success without changing anything.
-            try? await Task.sleep(nanoseconds: 30_000_000)
-            if let now = currentSelection(element), now == selection.text, !selection.text.isEmpty { return .unchanged }
-            return .replaced
+    private func elementValue(_ element: AXUIElement) -> String? {
+        stringAttribute(element, kAXValueAttribute)
+    }
+
+    private func pid(of element: AXUIElement) -> pid_t? {
+        var pid: pid_t = 0
+        return AXUIElementGetPid(element, &pid) == .success ? pid : nil
+    }
+
+    /// Brings the source app forward and waits until it is frontmost, so the paste lands in it.
+    private func activateSourceApp(of element: AXUIElement) async -> Bool {
+        guard let pid = pid(of: element), let app = NSRunningApplication(processIdentifier: pid) else { return false }
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { return true }
+        app.activate(options: [])
+        let deadline = Date().addingTimeInterval(1.5)
+        while Date() < deadline {
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { return true }
+            try? await Task.sleep(nanoseconds: 25_000_000)
         }
+        return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    }
+
+    private func isFrontmost(_ element: AXUIElement) -> Bool {
+        guard let pid = pid(of: element) else { return false }
+        return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    }
+
+    /// Restores the selection if the app dropped it while the card was open.
+    private func restoreSelection(_ element: AXUIElement, selection: Selection) {
+        guard let range = selection.range, range.length > 0 else { return }
+        var cfRange = range
+        guard let value = AXValueCreate(.cfRange, &cfRange) else { return }
+        AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value)
+    }
+
+    private func observe(_ element: AXUIElement, valueBefore: String?, selection: Selection, translation: String) -> ReplaceObservation {
+        ReplaceFlow.observe(originalSelection: selection.text, translation: translation,
+                            valueBefore: valueBefore, valueAfter: elementValue(element), selectionAfter: currentSelection(element))
+    }
+
+    private func replace(_ result: Result, in element: AXUIElement, selection: Selection) async -> ReplaceOutcome {
+        guard AXIsProcessTrusted() else { return .failed(.accessibilityDenied) }
+        let translation = result.output.text
+        // Put the original selection back if the app dropped it or moved it while the card was open.
+        if currentSelection(element) != selection.text { restoreSelection(element, selection: selection) }
+        let valueBefore = elementValue(element)
+        var attempted = false
+        if settable(element, kAXSelectedTextAttribute) == true {
+            attempted = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, translation as CFString) == .success
+            if attempted {
+                // Confirm the write took; some apps (Electron, web views) report success without changing anything.
+                try? await Task.sleep(nanoseconds: 120_000_000)
+            }
+        }
+        let observation = attempted ? observe(element, valueBefore: valueBefore, selection: selection, translation: translation) : .unknown
+        if ReplaceFlow.afterAXWrite(attempted: attempted, observation: observation) == .done { return .replaced }
+        // The write may have collapsed the selection; restore it only if the text did not change.
+        if elementValue(element) == valueBefore { restoreSelection(element, selection: selection) }
         return await paste(result, in: element, selection: selection)
     }
 
     private func paste(_ result: Result, in element: AXUIElement, selection: Selection) async -> ReplaceOutcome {
+        guard await activateSourceApp(of: element) else { return .failed(.sourceNotFrontmost) }
+        AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        var current = currentSelection(element)
+        var restored: String?
+        if current != selection.text {
+            restoreSelection(element, selection: selection)
+            restored = currentSelection(element)
+            if current == nil { current = restored }
+        }
+        if let failure = ReplaceFlow.selectionState(original: selection.text, current: current, restored: restored) {
+            return .failed(failure)
+        }
         let board = NSPasteboard.general
         let snapshot = snapshotPasteboard()
         let item = NSPasteboardItem()
@@ -538,26 +689,33 @@ final class SelectionTranslator {
         monitor.discardCurrentChange()
         let written = board.changeCount
         waitForModifierRelease()
-        postKey(9, flags: .maskCommand)
-        // Give the target app time to read the pasteboard, then check whether the selection changed.
-        try? await Task.sleep(nanoseconds: 250_000_000)
-        var outcome = ReplaceOutcome.replaced
-        if let now = currentSelection(element), now == selection.text, result.output.text != selection.text {
-            outcome = .unchanged
+        let valueBefore = elementValue(element)
+        let posted = postKey(9, flags: .maskCommand)
+        // Give the target app time to read the pasteboard, then check whether anything changed.
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        let observation = observe(element, valueBefore: valueBefore, selection: selection, translation: result.output.text)
+        switch ReplaceFlow.afterPaste(sourceFrontmost: isFrontmost(element), posted: posted, observation: observation) {
+        case .done:
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self, board.changeCount == written else { return }
+                self.restore(snapshot)
+            }
+            return .replaced
+        case .fail(let failure):
+            // Leave the translation on the clipboard so the user can paste it manually.
+            return .failed(failure)
+        case .paste:
+            return .failed(.pasteUnchanged)
         }
-        let restoreDelay = max(0, 0.6 - 0.25)
-        DispatchQueue.main.asyncAfter(deadline: .now() + restoreDelay) { [weak self] in
-            guard let self, board.changeCount == written else { return }
-            self.restore(snapshot)
-        }
-        return outcome
     }
 
-    private func postKey(_ key: CGKeyCode, flags: CGEventFlags) {
+    @discardableResult
+    private func postKey(_ key: CGKeyCode, flags: CGEventFlags) -> Bool {
         guard let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
-              let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false) else { return }
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false) else { return false }
         down.flags = flags; up.flags = flags
         down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
+        return true
     }
 
     private func snapshotPasteboard() -> Snapshot {

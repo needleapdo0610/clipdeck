@@ -647,3 +647,43 @@ private final class ScriptedTranslator: SegmentTranslator, @unchecked Sendable {
         #expect(t.calls.count == 1, "\(t.calls)")
     }
 }
+
+
+@Suite struct MixedScriptAndConfidenceTests {
+    @Test func zhToEnKeepsLowercaseLatinInlineForNaturalGrammar() async throws {
+        var sent: [[String]] = []
+        let t = FakeTranslator { segments in
+            sent.append(segments)
+            return segments.map { s in
+                // Inline lowercase Latin word "bad" arrives without ⟦0⟧ placeholder.
+                if s.contains("bad") { return "That would be too exhausting bad" }
+                return s
+            }
+        }
+        let out = try await TranslationPipeline.translate("這樣會太累 bad", settings: TranslationSettings(), using: t, direction: ("zh-Hant", "en"))
+        #expect(sent.first?.first == "這樣會太累 bad")
+        #expect(out.text == "That would be too exhausting bad")
+    }
+
+    @Test func droppedLatinWordTriggersStrictFallback() async throws {
+        let t = FakeTranslator { segments in
+            segments.map { s in
+                // First pass drops "staging"; piece fallback translates Chinese piece around it.
+                if s == "已部署到 staging 環境" { return "Deployed to test environment" }
+                if s.contains("已部署到") { return "Deployed to" }
+                if s.contains("環境") { return "environment" }
+                return s
+            }
+        }
+        let out = try await TranslationPipeline.translate("已部署到 staging 環境", settings: TranslationSettings(), using: t, direction: ("zh-Hant", "en"))
+        #expect(out.text.contains("staging"))
+    }
+
+    @Test func lowConfidenceGarbledOutputKeepsSource() async throws {
+        let t = FakeTranslator { segments in
+            segments.map { _ in "bad bad bad bad bad" }
+        }
+        let out = try await TranslationPipeline.translate("這句話很短", settings: TranslationSettings(), using: t, direction: ("zh-Hant", "en"))
+        #expect(out.text == "這句話很短")
+    }
+}
