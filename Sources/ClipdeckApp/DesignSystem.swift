@@ -518,13 +518,14 @@ public final class CircularGlassButton: FirstClickView {
     private var feedbackGeneration = 0
     private var originalImage: NSImage?
     private var isShowingCopied = false
+    private var iconPointSize: CGFloat = 12
     public var onClick: (() -> Void)?
 
     public func showCopied() {
         feedbackGeneration += 1
         isShowingCopied = true
         let generation = feedbackGeneration
-        iconView.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Copied")?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
+        iconView.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Copied")?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: iconPointSize, weight: .medium))
         iconView.contentTintColor = .systemGreen
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             guard let self, self.feedbackGeneration == generation else { return }
@@ -536,6 +537,7 @@ public final class CircularGlassButton: FirstClickView {
 
     public init(symbolName: String, size: CGFloat = 28, iconPointSize: CGFloat = 12, tooltip: String? = nil) {
         super.init(frame: .zero)
+        self.iconPointSize = iconPointSize
         wantsLayer = true
         layer?.cornerRadius = size / 2
         layer?.borderWidth = 1.0
