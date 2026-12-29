@@ -582,16 +582,25 @@ class EditorBarButton: NSButton {
     override var acceptsFirstResponder: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    private var symbolSide: CGFloat { style == .icon ? 16 : 13 }
     var primaryColor: NSColor = EditorPalette.primary
     private var titleFont: NSFont { .systemFont(ofSize: 12, weight: style == .primary ? .semibold : .medium) }
+    var glyphConfiguration: NSImage.SymbolConfiguration { NSImage.SymbolConfiguration(pointSize: style == .icon ? 14 : 11, weight: .medium) }
+    func symbolImage(color: NSColor = .white) -> NSImage? {
+        guard let symbolName, let base = NSImage(systemSymbolName: symbolName, accessibilityDescription: title.isEmpty ? toolTip : title) else { return nil }
+        return base.withSymbolConfiguration(glyphConfiguration.applying(NSImage.SymbolConfiguration(paletteColors: [color])))
+    }
+    private var symbolAdvance: CGFloat { symbolImage().map { ceil($0.size.width) + 5 } ?? 0 }
     override var intrinsicContentSize: NSSize {
         let textWidth = title.isEmpty ? 0 : (title as NSString).size(withAttributes: [.font: titleFont]).width
         switch style {
         case .icon: return NSSize(width: 30, height: 30)
-        case .primary: return NSSize(width: ceil(textWidth) + (symbolName == nil ? 0 : 19) + 26, height: 30)
-        case .labeled, .toggle: return NSSize(width: ceil(textWidth) + (symbolName == nil ? 0 : 18) + 18, height: 28)
+        case .primary: return NSSize(width: ceil(textWidth) + symbolAdvance + 26, height: 30)
+        case .labeled, .toggle: return NSSize(width: ceil(textWidth) + symbolAdvance + 18, height: 28)
         }
+    }
+    /// Symbols are drawn at their natural size so non-square glyphs such as `minus` are never stretched.
+    func symbolRect(for symbol: NSImage, x: CGFloat) -> NSRect {
+        NSRect(x: x, y: ((bounds.height - symbol.size.height) / 2).rounded(), width: symbol.size.width, height: symbol.size.height)
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -619,19 +628,14 @@ class EditorBarButton: NSButton {
         }
         if !isEnabled { foreground = foreground.withAlphaComponent(0.55) }
 
-        var symbol: NSImage?
-        if let symbolName, let base = NSImage(systemSymbolName: symbolName, accessibilityDescription: title.isEmpty ? toolTip : title) {
-            let config = NSImage.SymbolConfiguration(pointSize: symbolSide - 2, weight: .medium).applying(NSImage.SymbolConfiguration(paletteColors: [foreground]))
-            symbol = base.withSymbolConfiguration(config)
-        }
+        let symbol = symbolImage(color: foreground)
         let textSize = title.isEmpty ? NSSize.zero : (title as NSString).size(withAttributes: [.font: titleFont])
-        let symbolWidth = symbol == nil ? 0 : symbolSide
+        let symbolWidth = symbol?.size.width ?? 0
         let gap: CGFloat = symbol != nil && !title.isEmpty ? 5 : 0
-        var x = (bounds.width - symbolWidth - gap - textSize.width) / 2
+        var x = ((bounds.width - symbolWidth - gap - textSize.width) / 2).rounded()
         if let symbol {
-            let side = symbolSide
-            symbol.draw(in: NSRect(x: x, y: (bounds.height - side) / 2, width: side, height: side), from: .zero, operation: .sourceOver, fraction: 1)
-            x += side + gap
+            symbol.draw(in: symbolRect(for: symbol, x: x), from: .zero, operation: .sourceOver, fraction: 1)
+            x += symbolWidth + gap
         }
         if !title.isEmpty {
             (title as NSString).draw(at: NSPoint(x: x, y: (bounds.height - textSize.height) / 2), withAttributes: [.font: titleFont, .foregroundColor: foreground])
