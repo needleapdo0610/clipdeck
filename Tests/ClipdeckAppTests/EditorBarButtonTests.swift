@@ -60,6 +60,19 @@ struct EditorBarButtonTests {
         #expect(abs(minusMid - plusMid) <= 0.5)
     }
 
+    @Test func symbolsAreDrawnUprightInTheFlippedButton() throws {
+        let button = EditorBarButton(style: .icon, symbol: "arrow.up", target: nil, action: nil)
+        button.frame = NSRect(x: 0, y: 0, width: 30, height: 30)
+        let rep = try #require(button.bitmapImageRepForCachingDisplay(in: button.bounds))
+        button.cacheDisplay(in: button.bounds, to: rep)
+        let widths = (0..<rep.pixelsHigh).map { y in (0..<rep.pixelsWide).filter { x in (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 }.count }
+        let inked = widths.indices.filter { widths[$0] > 0 }
+        let top = try #require(inked.first), bottom = try #require(inked.last)
+        let quarter = max(1, (bottom - top) / 4)
+        let topWidth = widths[top...(top + quarter)].max()!, bottomWidth = widths[(bottom - quarter)...bottom].max()!
+        #expect(topWidth > bottomWidth * 2, "arrow.up must point up: head \(topWidth)px vs tail \(bottomWidth)px")
+    }
+
     @Test func everyToolbarSymbolKeepsItsAspectRatioAndFitsItsButton() throws {
         let editor = makeEditor()
         defer { editor.closeForTesting() }

@@ -636,7 +636,7 @@ class EditorBarButton: NSButton {
         let gap: CGFloat = symbol != nil && !title.isEmpty ? 5 : 0
         var x = ((bounds.width - symbolWidth - gap - textSize.width) / 2).rounded()
         if let symbol {
-            symbol.draw(in: symbolRect(for: symbol, x: x), from: .zero, operation: .sourceOver, fraction: 1)
+            symbol.draw(in: symbolRect(for: symbol, x: x), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             x += symbolWidth + gap
         }
         if !title.isEmpty {
