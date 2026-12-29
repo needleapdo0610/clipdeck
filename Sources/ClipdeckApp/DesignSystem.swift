@@ -1,6 +1,7 @@
 import AppKit
 import ClipdeckCore
 import QuartzCore
+import ImageIO
 
 public enum NordTheme {
     public static func color(hex: String, alpha: CGFloat = 1.0) -> NSColor {
@@ -203,6 +204,10 @@ public final class CapsulePillButton: FirstClickView {
     public var isSelected: Bool = false {
         didSet { updateStyle() }
     }
+    /// When true the selected fill is drawn by a shared sliding indicator behind the chips.
+    public var selectionDrawnExternally = false {
+        didSet { updateStyle() }
+    }
     public var onClick: (() -> Void)?
     public var onRightClick: ((NSEvent) -> Void)?
 
@@ -316,6 +321,10 @@ public final class CapsulePillButton: FirstClickView {
         if isDropTargeted {
             layer?.backgroundColor = NordTheme.frostCyan.withAlphaComponent(0.28).cgColor
             layer?.borderColor = NordTheme.frostCyan.withAlphaComponent(0.9).cgColor
+            label.textColor = NordTheme.primaryText
+        } else if isSelected && selectionDrawnExternally {
+            layer?.backgroundColor = NSColor.clear.cgColor
+            layer?.borderColor = NSColor.clear.cgColor
             label.textColor = NordTheme.primaryText
         } else if isSelected {
             layer?.backgroundColor = NordTheme.pillActiveFill.cgColor
@@ -447,7 +456,26 @@ public final class MediaCache: @unchecked Sendable {
             return
         }
         ioQueue.async { [weak self] in
-            guard let img = NSImage(contentsOfFile: path) else {
+            let isGIF = (path as NSString).pathExtension.lowercased() == "gif"
+            let decoded: NSImage?
+            if isGIF {
+                decoded = NSImage(contentsOfFile: path)
+            } else if let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) {
+                let opts: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 512
+                ]
+                if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) {
+                    decoded = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                } else {
+                    decoded = NSImage(contentsOfFile: path)
+                }
+            } else {
+                decoded = NSImage(contentsOfFile: path)
+            }
+            guard let img = decoded else {
                 DispatchQueue.main.async { completion(nil) }
                 return
             }

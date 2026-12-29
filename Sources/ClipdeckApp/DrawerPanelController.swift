@@ -36,6 +36,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     private let glassView: GlassSurfaceView
     private let pinboardStack = NSStackView()
     private let filterStack = NSStackView()
+    private let filterIndicator = NSView()
+    private var filterIndicatorPlaced = false
     private let searchField = NSTextField()
     private let clearSearchBtn = CircularGlassButton(symbolName: "xmark", size: 18, iconPointSize: 8.5, tooltip: "Clear search")
     private let countLabel = NSTextField(labelWithString: "0")
@@ -50,7 +52,10 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     private var state = DrawerState()
     private var clips: [ClipItem] = []
     private var pinboards: [Pinboard] = []
-    private var cardViews: [ClipCardView] = []
+    private var cardViews: [ClipCardSlotView] = []
+    /// Cards built earlier, keyed by clip id, reused when the same clip is shown again.
+    private var cardCache: [String: (item: ClipItem, masked: Bool, card: ClipCardView)] = [:]
+    private var scrollObserver: NSObjectProtocol?
     private var previousApp: NSRunningApplication?
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
@@ -88,6 +93,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
 
         configurePanel()
         buildUI()
+        observeScrolling()
         reloadData()
         labelsEditor.onClose = { [weak self] in
             guard let self, self.isVisible else { return }
@@ -224,6 +230,13 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         filterStack.alignment = .centerY
         filterStack.spacing = 2
         filterStack.translatesAutoresizingMaskIntoConstraints = false
+        filterIndicator.wantsLayer = true
+        filterIndicator.layer?.backgroundColor = NordTheme.pillActiveFill.cgColor
+        filterIndicator.layer?.borderColor = NordTheme.pillActiveBorder.cgColor
+        filterIndicator.layer?.borderWidth = 1
+        filterIndicator.layer?.cornerRadius = 12
+        filterIndicator.layer?.cornerCurve = .continuous
+        filterCapsule.addSubview(filterIndicator)
         filterCapsule.addSubview(filterStack)
 
         NSLayoutConstraint.activate([
@@ -383,6 +396,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         panel.orderFrontRegardless()
         panel.makeKey()
         installMonitors()
+        prewarmFilterCards()
 
         guard let layer = glassView.layer else { return }
         layer.removeAllAnimations()
@@ -419,6 +433,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     }
 
     public func dismiss(animated: Bool = true) {
+        cardViews.forEach { $0.card?.setOnscreen(false) }
         previewController.dismiss()
         transformController.dismiss()
         removeMonitors()
@@ -486,9 +501,11 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     // MARK: - Data & UI Updates
 
     /// Reloads clips; when `keepingSelectionOn` names a clip that is still listed, it stays selected.
-    public func reloadData(keepingSelectionOn clipID: String? = nil) {
-        pinboards = (try? store.listPinboards()) ?? []
-        rebuildPinboardTabs()
+    public func reloadData(keepingSelectionOn clipID: String? = nil, rebuildingPinboards: Bool = true) {
+        if rebuildingPinboards {
+            pinboards = (try? store.listPinboards()) ?? []
+            rebuildPinboardTabs()
+        }
 
         let query = ClipQuery(
             searchText: state.searchQuery,
@@ -581,21 +598,78 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         pinboardStack.addArrangedSubview(editBtn)
     }
 
+    private var filterChips: [(kind: ClipKind?, gif: Bool, chip: CapsulePillButton)] = []
+
+    /// Moves the shared selection capsule to the selected chip with one spring, independent of the content swap.
+    private func moveFilterIndicator(animated: Bool) {
+        guard let selected = filterChips.first(where: { $0.chip.isSelected })?.chip else { return }
+        filterStack.layoutSubtreeIfNeeded()
+        let target = selected.convert(selected.bounds, to: filterIndicator.superview)
+        guard target.width > 0 else { return }
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if animated, filterIndicatorPlaced, !reduce, let layer = filterIndicator.layer {
+            let spring = CASpringAnimation(keyPath: "position")
+            spring.fromValue = NSValue(point: layer.presentation()?.position ?? layer.position)
+            spring.mass = 1
+            spring.stiffness = 260
+            spring.damping = 21
+            spring.duration = spring.settlingDuration
+            let size = CASpringAnimation(keyPath: "bounds.size")
+            size.fromValue = NSValue(size: layer.presentation()?.bounds.size ?? layer.bounds.size)
+            size.mass = 1
+            size.stiffness = 260
+            size.damping = 21
+            size.duration = size.settlingDuration
+            layer.add(spring, forKey: "indicatorMove")
+            layer.add(size, forKey: "indicatorSize")
+        }
+        filterIndicator.frame = target
+        filterIndicatorPlaced = true
+    }
+
+    /// Updates the existing chips in place so the selection can move without recreating the bar.
+    private func updateFilterSelection() {
+        for entry in filterChips {
+            if entry.gif {
+                entry.chip.isSelected = gifFilterActive
+            } else if let kind = entry.kind {
+                entry.chip.isSelected = (state.activeKindFilter == kind && !gifFilterActive)
+            } else {
+                entry.chip.isSelected = (state.activeKindFilter == nil && !gifFilterActive)
+            }
+        }
+        moveFilterIndicator(animated: true)
+        crossfadeCards()
+    }
+
+    /// Crossfades the card row after a filter change; the capsule spring runs on its own.
+    private func crossfadeCards() {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let layer = cardStack.layer ?? { cardStack.wantsLayer = true; return cardStack.layer }() else { return }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = 0.16
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(fade, forKey: "filterCrossfade")
+    }
+
     private func rebuildFilterChips() {
         filterStack.arrangedSubviews.forEach {
             filterStack.removeArrangedSubview($0)
             $0.removeFromSuperview()
         }
+        filterChips.removeAll()
 
         let allKind = CapsulePillButton(title: "All", fontSize: 10.5)
         allKind.isSelected = (state.activeKindFilter == nil && !gifFilterActive)
         allKind.onClick = { [weak self] in
             self?.gifFilterActive = false
             self?.state.activeKindFilter = nil
-            self?.rebuildFilterChips()
-            self?.reloadData()
+            self?.updateFilterSelection()
+            self?.reloadData(rebuildingPinboards: false)
         }
         filterStack.addArrangedSubview(allKind)
+        filterChips.append((nil, false, allKind))
 
         let filterKinds: [ClipKind] = [.code, .link, .image, .color, .file]
         for kind in filterKinds {
@@ -605,10 +679,11 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
                 guard let self else { return }
                 self.gifFilterActive = false
                 self.state.activeKindFilter = (self.state.activeKindFilter == kind) ? nil : kind
-                self.rebuildFilterChips()
-                self.reloadData()
+                self.updateFilterSelection()
+                self.reloadData(rebuildingPinboards: false)
             }
             filterStack.addArrangedSubview(chip)
+            filterChips.append((kind, false, chip))
             if kind == .image {
                 let gif = CapsulePillButton(title: "GIF", accentHex: ClipKind.image.accentHex, fontSize: 10.5)
                 gif.isSelected = gifFilterActive
@@ -616,34 +691,154 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
                     guard let self else { return }
                     self.gifFilterActive.toggle()
                     self.state.activeKindFilter = nil
-                    self.rebuildFilterChips()
-                    self.reloadData()
+                    self.updateFilterSelection()
+                    self.reloadData(rebuildingPinboards: false)
                 }
                 filterStack.addArrangedSubview(gif)
+                filterChips.append((nil, true, gif))
             }
         }
+        filterChips.forEach { $0.chip.selectionDrawnExternally = true }
+        DispatchQueue.main.async { [weak self] in self?.moveFilterIndicator(animated: false) }
     }
 
     private func rebuildCards() {
-        cardStack.arrangedSubviews.forEach {
-            cardStack.removeArrangedSubview($0)
-            $0.removeFromSuperview()
+        // Reuse the slot views already in the row; only add or remove the difference in count.
+        for slot in cardViews {
+            park(slot)
         }
-        cardViews.removeAll()
+        while cardViews.count > clips.count {
+            let slot = cardViews.removeLast()
+            cardStack.removeArrangedSubview(slot)
+            slot.removeFromSuperview()
+        }
 
-        let maskSecrets = settingsProvider().maskSecretsInPreview
         emptyLabel.isHidden = !clips.isEmpty
 
-        for (idx, item) in clips.enumerated() {
-            let card = makeCard(item: item, index: idx, maskSecrets: maskSecrets)
-            cardStack.addArrangedSubview(card)
-            cardViews.append(card)
+        for item in clips.dropFirst(cardViews.count) {
+            let slot = ClipCardSlotView(clipID: item.id)
+            cardStack.addArrangedSubview(slot)
+            cardViews.append(slot)
         }
+        for (i, item) in clips.enumerated() {
+            cardViews[i].clipID = item.id
+        }
+        cardStack.layoutSubtreeIfNeeded()
+        realizeVisibleCards()
+        trimCardCache()
     }
 
     private func index(of card: ClipCardView?) -> Int? {
         guard let card else { return nil }
-        return cardViews.firstIndex { $0 === card }
+        return cardViews.firstIndex { $0.card === card }
+    }
+
+    /// Returns the card for a slot, building or reusing it if the slot is empty.
+    @discardableResult
+    private func realize(_ index: Int) -> ClipCardView? {
+        guard index >= 0, index < cardViews.count, index < clips.count else { return nil }
+        let slot = cardViews[index]
+        let item = clips[index]
+        let masked = settingsProvider().maskSecretsInPreview
+        if let card = slot.card, card.item == item {
+            if card.index != index { card.updateIndex(index) }
+            card.isSelected = index == state.selectedIndex
+            return card
+        }
+        let card: ClipCardView
+        let cachedHit = cardCache[item.id].map { $0.item == item && $0.masked == masked } ?? false
+        if cachedHit, let cached = cardCache[item.id] {
+            card = cached.card
+            cardCache[item.id] = nil
+            card.updateIndex(index)
+            card.showsAddTitleAffordance = true
+        } else {
+            cardCache[item.id] = nil
+            card = makeCard(item: item, index: index, maskSecrets: masked)
+        }
+        card.isSelected = index == state.selectedIndex
+        slot.attach(card)
+        card.setOnscreen(true)
+        return card
+    }
+
+    private func park(_ slot: ClipCardSlotView) {
+        guard let card = slot.detach() else { return }
+        card.setOnscreen(false)
+        cardCache[slot.clipID] = (card.item, settingsProvider().maskSecretsInPreview, card)
+    }
+
+    /// Attaches cards to slots near the visible area and parks the rest.
+    private func realizeVisibleCards() {
+        let visible = scrollView.contentView.bounds
+        let margin = ClipCardView.cardSize.width * 2
+        let range = visible.insetBy(dx: -margin, dy: 0)
+        for (i, slot) in cardViews.enumerated() {
+            let frame = slot.frame
+            let near = slot.frame.width == 0 || frame.intersects(range) || i == state.selectedIndex
+            if near {
+                realize(i)
+                let onscreen = frame.intersects(visible.insetBy(dx: -ClipCardView.cardSize.width, dy: 0))
+                slot.card?.setOnscreen(onscreen)
+            } else if slot.card != nil {
+                park(slot)
+            }
+        }
+    }
+
+    private var prewarmGeneration = 0
+
+    /// Builds the cards a filter switch will show first, one filter per run-loop turn, so the first
+    /// switch to each category reuses cached cards instead of building them while the user waits.
+    func prewarmFilterCards() {
+        prewarmGeneration += 1
+        let generation = prewarmGeneration
+        let filters: [(ClipKind?, Bool)] = [(nil, false), (.link, false), (.image, false), (.code, false), (nil, true), (.file, false), (.color, false)]
+        let masked = settingsProvider().maskSecretsInPreview
+        let search = state.searchQuery
+        let pinboard = state.activePinboardID
+        func step(_ n: Int) {
+            guard generation == prewarmGeneration, isVisible, n < filters.count else { return }
+            let (kind, gif) = filters[n]
+            let query = ClipQuery(searchText: search, kind: kind, pinboardID: pinboard, gifOnly: gif, limit: 80)
+            let items = visibleClips(matching: query)
+            let ahead = visibleCardCapacity() + 2
+            for (i, item) in items.prefix(ahead).enumerated() {
+                if cardCache[item.id] == nil, !cardViews.contains(where: { $0.card?.item.id == item.id }) {
+                    let card = makeCard(item: item, index: i, maskSecrets: masked)
+                    cardCache[item.id] = (item, masked, card)
+                }
+            }
+            DispatchQueue.main.async { step(n + 1) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { step(0) }
+    }
+
+    /// How many cards fit in the visible width, plus the margin kept on each side.
+    private func visibleCardCapacity() -> Int {
+        let width = scrollView.contentView.bounds.width
+        return Int(ceil(width / (ClipCardView.cardSize.width + 12))) + 4
+    }
+
+    private func trimCardCache() {
+        let limit = 160
+        guard cardCache.count > limit else { return }
+        let live = Set(clips.map(\.id))
+        for key in cardCache.keys where !live.contains(key) {
+            cardCache[key] = nil
+            if cardCache.count <= limit { break }
+        }
+    }
+
+    func observeScrolling() {
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        scrollObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView,
+            queue: .main
+        ) { [weak self] _ in
+            self?.realizeVisibleCards()
+        }
     }
 
     /// Clips for the drawer query, hiding deletions that have not reached the database yet.
@@ -692,11 +887,14 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         card.onDelete = { [weak self] in
             self?.deleteClip(id: item.id)
         }
-        card.showsAddTitleAffordance = state.activePinboardID != nil
+        card.showsAddTitleAffordance = true
         card.onEditLabels = { [weak self, weak card] in
             guard let self, let card, let index = self.index(of: card) else { return }
             self.selectCard(at: index)
             self.editLabels(item, anchoredTo: card)
+        }
+        card.onSaveTitle = { [weak self] title in
+            self?.saveLabels(clipID: item.id, title: title, keywords: item.keywords)
         }
         card.onClearLabels = { [weak self] in
             self?.saveLabels(clipID: item.id, title: nil, keywords: [])
@@ -754,6 +952,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         }
 
         let removedCard = cardViews[removedIndex]
+        realize(removedIndex)
         var previousFrames: [ObjectIdentifier: NSRect] = [:]
         for card in cardViews where card !== removedCard {
             previousFrames[ObjectIdentifier(card)] = card.frame
@@ -781,10 +980,10 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         }
         let maskSecrets = settingsProvider().maskSecretsInPreview
         for item in refreshed.dropFirst(clips.count) {
-            let card = makeCard(item: item, index: clips.count, maskSecrets: maskSecrets)
+            let slot = ClipCardSlotView(clipID: item.id)
             clips.append(item)
-            cardStack.addArrangedSubview(card)
-            cardViews.append(card)
+            cardStack.addArrangedSubview(slot)
+            cardViews.append(slot)
         }
         state.setItemsCount(clips.count)
 
@@ -794,10 +993,11 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         cardStack.removeArrangedSubview(removedCard)
         removedCard.removeFromSuperview()
 
-        for (i, card) in cardViews.enumerated() {
-            card.updateIndex(i)
-            card.isSelected = (i == state.selectedIndex)
+        for (i, slot) in cardViews.enumerated() {
+            slot.card?.updateIndex(i)
+            slot.card?.isSelected = (i == state.selectedIndex)
         }
+        realizeVisibleCards()
         countLabel.stringValue = "\(clips.count)"
         emptyLabel.isHidden = !clips.isEmpty
 
@@ -856,10 +1056,12 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         panel.makeFirstResponder(panel)
         state.select(index: index)
         for (i, cv) in cardViews.enumerated() {
-            cv.isSelected = (i == state.selectedIndex)
+            cv.card?.isSelected = (i == state.selectedIndex)
         }
         if index < cardViews.count {
             cardViews[index].scrollToVisible(cardViews[index].bounds.insetBy(dx: -24, dy: 0))
+            realizeVisibleCards()
+            realize(index)?.isSelected = true
         }
     }
 
@@ -975,7 +1177,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         case .copyClip:
             guard state.selectedIndex < clips.count else { return true }
             copyItem(clips[state.selectedIndex])
-            cardViews[state.selectedIndex].showCopied()
+            realize(state.selectedIndex)?.showCopied()
             return true
         case .paste, .pastePlain:
             if transformController.isVisible && action == .paste {
@@ -998,8 +1200,9 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             return true
         case .editLabels:
             guard state.selectedIndex < clips.count, state.selectedIndex < cardViews.count else { return true }
-            let card = cardViews[state.selectedIndex]
-            card.scrollToVisible(card.bounds.insetBy(dx: -24, dy: 0))
+            let slot = cardViews[state.selectedIndex]
+            slot.scrollToVisible(slot.bounds.insetBy(dx: -24, dy: 0))
+            let card: NSView = realize(state.selectedIndex) ?? slot
             editLabels(clips[state.selectedIndex], anchoredTo: card)
             return true
         case .deleteClip:
