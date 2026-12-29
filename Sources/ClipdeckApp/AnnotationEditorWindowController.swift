@@ -820,7 +820,7 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
     private static let toolSymbols: [AnnotationTool: String] = [
         .select: "cursorarrow", .pan: "hand.raised", .arrow: "arrow.up.right", .rectangle: "rectangle", .ellipse: "circle", .line: "line.diagonal",
         .pen: "pencil.tip", .highlighter: "highlighter", .text: "character.textbox", .counter: "1.circle",
-        .pixelate: "square.grid.3x3.fill", .blur: "drop.fill", .erase: "eraser", .spotlight: "viewfinder",
+        .pixelate: "square.grid.3x3", .blur: "drop.fill", .erase: "eraser", .spotlight: "viewfinder",
         .mosaicBrush: "paintbrush.pointed", .cutout: "scissors",
         .crop: "crop", .ruler: "ruler", .eyedropper: "eyedropper",
     ]

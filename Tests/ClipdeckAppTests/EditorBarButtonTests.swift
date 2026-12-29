@@ -68,6 +68,7 @@ struct EditorBarButtonTests {
             let image = try #require(button.symbolImage(), "missing SF Symbol \(button.symbolName!)")
             let rect = button.symbolRect(for: image, x: 0)
             #expect(rect.size == image.size, "\(button.symbolName!) is stretched")
+            #expect(!button.symbolName!.contains(".fill"), "\(button.symbolName!) is filled among outline icons")
             #expect(image.size.width <= button.intrinsicContentSize.width && image.size.height <= button.intrinsicContentSize.height)
         }
     }
