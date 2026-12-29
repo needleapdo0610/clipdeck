@@ -125,25 +125,32 @@ final class CardActionButton: FirstClickView {
         if inside { onClick?() }
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateStyle()
+    }
+
     private func updateStyle() {
-        let base: NSColor = isShowingCopied ? .systemGreen : (primary ? NordTheme.frostCyan : NSColor.white)
-        var alpha: CGFloat = (primary || isShowingCopied) ? 0.85 : 0.08
-        if !isEnabled {
-            alpha = primary ? 0.25 : 0.04
-        } else if isPressed {
-            alpha = (primary || isShowingCopied) ? 0.70 : 0.20
-        } else if isHovered {
-            alpha = (primary || isShowingCopied) ? 1.0 : 0.14
-        }
-        layer?.backgroundColor = base.withAlphaComponent(alpha).cgColor
-        let fgAlpha: CGFloat = isEnabled ? 1.0 : 0.40
-        let fgColor: NSColor = (primary || isShowingCopied) ? .white : NordTheme.primaryText.withAlphaComponent(0.9)
-        iconView.contentTintColor = fgColor.withAlphaComponent(fgAlpha)
-        titleLabel?.textColor = fgColor.withAlphaComponent(fgAlpha)
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            layer?.setAffineTransform(isPressed ? CGAffineTransform(scaleX: 0.97, y: 0.97) : .identity)
-        } else {
-            layer?.setAffineTransform(.identity)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if isShowingCopied {
+                layer?.backgroundColor = NSColor.systemGreen.withAlphaComponent(isPressed ? 0.78 : 0.95).cgColor
+            } else if primary {
+                let alpha: CGFloat = !isEnabled ? 0.30 : (isPressed ? 0.78 : (isHovered ? 1.0 : 0.92))
+                layer?.backgroundColor = NordTheme.appleBlueButton.withAlphaComponent(alpha).cgColor
+            } else {
+                layer?.backgroundColor = (isPressed ? NordTheme.pillActiveFill : (isHovered ? NordTheme.pillHoverFill : NordTheme.badgeFill)).cgColor
+                layer?.borderWidth = 0.5
+                layer?.borderColor = NordTheme.hairline.cgColor
+            }
+            let fgAlpha: CGFloat = isEnabled ? 1.0 : 0.40
+            let fgColor: NSColor = (primary || isShowingCopied) ? .white : NordTheme.primaryText
+            iconView.contentTintColor = fgColor.withAlphaComponent(fgAlpha)
+            titleLabel?.textColor = fgColor.withAlphaComponent(fgAlpha)
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                layer?.setAffineTransform(isPressed ? CGAffineTransform(scaleX: 0.97, y: 0.97) : .identity)
+            } else {
+                layer?.setAffineTransform(.identity)
+            }
         }
     }
 }

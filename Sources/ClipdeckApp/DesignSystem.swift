@@ -4,50 +4,96 @@ import QuartzCore
 import ImageIO
 
 public enum NordTheme {
+    private static func hexColor(_ hex: UInt, alpha: CGFloat = 1.0) -> NSColor {
+        NSColor(
+            srgbRed: CGFloat((hex >> 16) & 0xFF) / 255.0,
+            green: CGFloat((hex >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(hex & 0xFF) / 255.0,
+            alpha: alpha
+        )
+    }
+
+    public static func isDark(_ appearance: NSAppearance? = nil) -> Bool {
+        let app = appearance ?? NSApp?.effectiveAppearance ?? NSAppearance.currentDrawing()
+        return app.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    public static func adaptive(dark: @escaping @Sendable () -> NSColor, light: @escaping @Sendable () -> NSColor) -> NSColor {
+        NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark() : light()
+        }
+    }
+
+    public static func adaptiveHex(dark: UInt, darkAlpha: CGFloat = 1.0, light: UInt, lightAlpha: CGFloat = 1.0) -> NSColor {
+        adaptive(dark: { hexColor(dark, alpha: darkAlpha) }, light: { hexColor(light, alpha: lightAlpha) })
+    }
+
     public static func color(hex: String, alpha: CGFloat = 1.0) -> NSColor {
         let cleaned = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
         guard cleaned.count == 6, let val = UInt64(cleaned, radix: 16) else {
-            return NSColor.white.withAlphaComponent(alpha)
+            return NSColor.labelColor.withAlphaComponent(alpha)
         }
         return NSColor(
-            calibratedRed: CGFloat((val >> 16) & 0xFF) / 255.0,
+            srgbRed: CGFloat((val >> 16) & 0xFF) / 255.0,
             green: CGFloat((val >> 8) & 0xFF) / 255.0,
             blue: CGFloat(val & 0xFF) / 255.0,
             alpha: alpha
         )
     }
 
-    public static let smokedTint = NSColor(calibratedRed: 0.048, green: 0.062, blue: 0.088, alpha: 0.72)
-    public static let backdropScrim = NSColor(calibratedRed: 0.035, green: 0.046, blue: 0.068, alpha: 0.52)
+    // MARK: - Apple macOS 27 Adaptive Liquid Glass & Elevated Surface Tokens (matching Ledge DiaPalette)
 
-    public static let primaryText = color(hex: "#ECEFF4", alpha: 0.94)
-    public static let secondaryText = NSColor.white.withAlphaComponent(0.56)
-    public static let mutedText = NSColor.white.withAlphaComponent(0.38)
+    public static let smokedTint = adaptiveHex(dark: 0x161618, darkAlpha: 0.44, light: 0xFAFAFC, lightAlpha: 0.56)
+    public static let backdropScrim = adaptiveHex(dark: 0x121216, darkAlpha: 0.24, light: 0xF5F5F8, lightAlpha: 0.22)
+    public static let solidFallbackWindow = adaptiveHex(dark: 0x1A1A1C, light: 0xFAFAFC)
 
-    public static let outerBorder = NSColor.white.withAlphaComponent(0.16)
-    public static let hairline = NSColor.white.withAlphaComponent(0.08)
+    public static let primaryText = adaptiveHex(dark: 0xF5F5F7, light: 0x1D1D1F)
+    public static let secondaryText = adaptiveHex(dark: 0x98989F, light: 0x66666B)
+    public static let mutedText = adaptiveHex(dark: 0x6E6E75, light: 0x8E8E93)
 
-    public static let cardIdle = NSColor.white.withAlphaComponent(0.055)
-    public static let cardHover = NSColor.white.withAlphaComponent(0.095)
-    public static let cardSelected = NSColor.white.withAlphaComponent(0.125)
-    public static let cardBorderIdle = NSColor.white.withAlphaComponent(0.10)
-    public static let cardBorderHover = NSColor.white.withAlphaComponent(0.20)
-    public static let cardBorderSelected = color(hex: "#88C0D0", alpha: 0.75)
+    public static let outerBorder = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.14, light: 0x000000, lightAlpha: 0.10)
+    public static let hairline = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.08, light: 0x000000, lightAlpha: 0.07)
+    public static let specularTop = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.15, light: 0xFFFFFF, lightAlpha: 0.88)
 
-    public static let pillContainerFill = NSColor.white.withAlphaComponent(0.06)
-    public static let pillContainerBorder = NSColor.white.withAlphaComponent(0.11)
-    public static let pillActiveFill = NSColor.white.withAlphaComponent(0.16)
-    public static let pillActiveBorder = NSColor.white.withAlphaComponent(0.24)
+    public static let cardIdle = adaptiveHex(dark: 0x232326, light: 0xFFFFFF)
+    public static let cardHover = adaptiveHex(dark: 0x2C2C30, light: 0xF5F5F8)
+    public static let cardSelected = adaptiveHex(dark: 0x262E3C, light: 0xEEF5FF)
+    public static let cardBorderIdle = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.10, light: 0x000000, lightAlpha: 0.08)
+    public static let cardBorderHover = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.20, light: 0x000000, lightAlpha: 0.15)
+    public static let cardBorderSelected = adaptiveHex(dark: 0x0A84FF, darkAlpha: 0.92, light: 0x007AFF, lightAlpha: 0.88)
+    public static let codeWellFill = adaptiveHex(dark: 0x18181B, light: 0xF2F2F6)
+    public static let badgeFill = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.08, light: 0x000000, lightAlpha: 0.055)
 
-    public static let frostCyan = color(hex: "#88C0D0")
-    public static let frostBlue = color(hex: "#81A1C1")
-    public static let terracotta = color(hex: "#D08770")
-    public static let sage = color(hex: "#A3BE8C")
-    public static let amber = color(hex: "#EBCB8B")
-    public static let lavender = color(hex: "#B48EAD")
+    public static let shadowTint = adaptive(
+        dark: { NSColor(srgbRed: 0.04, green: 0.06, blue: 0.14, alpha: 0.50) },
+        light: { NSColor(srgbRed: 0.14, green: 0.20, blue: 0.34, alpha: 0.14) }
+    )
+
+    public static let pillContainerFill = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.07, light: 0x000000, lightAlpha: 0.045)
+    public static let pillContainerBorder = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.12, light: 0x000000, lightAlpha: 0.08)
+    public static let pillActiveFill = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.16, light: 0xFFFFFF, lightAlpha: 0.92)
+    public static let pillActiveBorder = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.24, light: 0x000000, lightAlpha: 0.12)
+    public static let pillHoverFill = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.10, light: 0x000000, lightAlpha: 0.065)
+
+    // Apple Semantic Accents (4.5:1 button contrast on appleBlueButton)
+    public static let appleBlue = adaptiveHex(dark: 0x0A84FF, light: 0x007AFF)
+    public static let appleBlueButton = adaptiveHex(dark: 0x0A6CE0, light: 0x0064D2)
+    public static let frostCyan = appleBlue
+    public static let frostBlue = adaptiveHex(dark: 0x64D2FF, light: 0x007AFF)
+    public static let terracotta = adaptiveHex(dark: 0xFF9F0A, light: 0xD97706)
+    public static let sage = adaptiveHex(dark: 0x30D158, light: 0x1E8E3E)
+    public static let amber = adaptiveHex(dark: 0xFFD60A, light: 0xB45309)
+    public static let lavender = adaptiveHex(dark: 0xBF5AF2, light: 0x9333EA)
 
     public static func accent(for kind: ClipKind) -> NSColor {
-        color(hex: kind.accentHex)
+        switch kind {
+        case .text: return adaptiveHex(dark: 0x98989F, light: 0x66666B)
+        case .code: return adaptiveHex(dark: 0xFF9F0A, light: 0xD97706)
+        case .link: return appleBlue
+        case .image: return lavender
+        case .color: return adaptiveHex(dark: 0xFF375F, light: 0xE11D48)
+        case .file: return sage
+        }
     }
 
     public static func monoFont(size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
@@ -62,7 +108,7 @@ public enum NordTheme {
         NSAttributedString(string: text.uppercased(), attributes: [
             .font: monoFont(size: size, weight: .semibold),
             .foregroundColor: color,
-            .kern: 0.75
+            .kern: 0.70
         ])
     }
 
@@ -76,12 +122,12 @@ public enum NordTheme {
         for token in CodeHighlighter.tokenize(source) {
             let fg: NSColor
             switch token.kind {
-            case .plain: fg = primaryText.withAlphaComponent(0.88)
-            case .keyword: fg = frostBlue
+            case .plain: fg = primaryText.withAlphaComponent(0.90)
+            case .keyword: fg = appleBlue
             case .string: fg = sage
-            case .comment: fg = NSColor.white.withAlphaComponent(0.38)
+            case .comment: fg = mutedText
             case .number: fg = lavender
-            case .type: fg = amber
+            case .type: fg = terracotta
             }
             result.append(NSAttributedString(string: token.text, attributes: [
                 .font: font,
@@ -91,26 +137,54 @@ public enum NordTheme {
         }
         return result
     }
+
+    /// Spring helper matching Cooper's design language (hover k260 c21, press/reflow k420 c31).
+    public static func spring(keyPath: String, stiffness: CGFloat = 260, damping: CGFloat = 21) -> CASpringAnimation {
+        let anim = CASpringAnimation(keyPath: keyPath)
+        anim.mass = 1.0
+        anim.stiffness = stiffness
+        anim.damping = damping
+        anim.duration = anim.settlingDuration
+        return anim
+    }
 }
 
-/// Smoked Liquid Glass surface (NSGlassEffectView on macOS 26+, dark HUD NSVisualEffectView fallback).
+/// Native macOS 26/27 Liquid Glass container (NSGlassEffectView) with Reduce Transparency solid fallback and Light/Dark adaptation.
 public final class GlassSurfaceView: NSView {
-    public let contentContainer = FirstClickView()
-    private let cornerRadiusValue: CGFloat
+    public let contentContainer = NSView()
+    private let cornerRadius: CGFloat
+    private let tint: NSColor
+    private let scrim: NSColor
+    private var glassViewRef: NSView?
+    private var fallbackVisualEffect: NSVisualEffectView?
+    private let solidFallback = NSView()
+    private let specularTopLine = CALayer()
+    private var reduceTransparencyObserver: NSObjectProtocol?
 
     public init(cornerRadius: CGFloat = 20, tint: NSColor = NordTheme.smokedTint, scrim: NSColor = NordTheme.backdropScrim) {
-        self.cornerRadiusValue = cornerRadius
+        self.cornerRadius = cornerRadius
+        self.tint = tint
+        self.scrim = scrim
         super.init(frame: .zero)
         wantsLayer = true
-        appearance = NSAppearance(named: .darkAqua)
         layer?.cornerRadius = cornerRadius
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         layer?.borderWidth = 1.0
-        layer?.borderColor = NordTheme.outerBorder.cgColor
+
+        solidFallback.wantsLayer = true
+        solidFallback.layer?.cornerRadius = cornerRadius
+        solidFallback.layer?.cornerCurve = .continuous
+        solidFallback.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(solidFallback)
+        NSLayoutConstraint.activate([
+            solidFallback.leadingAnchor.constraint(equalTo: leadingAnchor),
+            solidFallback.trailingAnchor.constraint(equalTo: trailingAnchor),
+            solidFallback.topAnchor.constraint(equalTo: topAnchor),
+            solidFallback.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
 
         contentContainer.wantsLayer = true
-        contentContainer.layer?.backgroundColor = scrim.cgColor
 
         if #available(macOS 26.0, *) {
             contentContainer.translatesAutoresizingMaskIntoConstraints = true
@@ -118,7 +192,6 @@ public final class GlassSurfaceView: NSView {
             let glass = NSGlassEffectView()
             glass.style = .regular
             glass.cornerRadius = cornerRadius
-            glass.tintColor = tint
             glass.contentView = contentContainer
             glass.translatesAutoresizingMaskIntoConstraints = false
             addSubview(glass)
@@ -128,6 +201,7 @@ public final class GlassSurfaceView: NSView {
                 glass.topAnchor.constraint(equalTo: topAnchor),
                 glass.bottomAnchor.constraint(equalTo: bottomAnchor)
             ])
+            glassViewRef = glass
         } else {
             contentContainer.translatesAutoresizingMaskIntoConstraints = false
             let vfx = NSVisualEffectView()
@@ -150,12 +224,56 @@ public final class GlassSurfaceView: NSView {
                 contentContainer.topAnchor.constraint(equalTo: vfx.topAnchor),
                 contentContainer.bottomAnchor.constraint(equalTo: vfx.bottomAnchor)
             ])
+            fallbackVisualEffect = vfx
+        }
+
+        layer?.addSublayer(specularTopLine)
+        reduceTransparencyObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshAppearance()
+        }
+        refreshAppearance()
+    }
+
+    deinit {
+        if let reduceTransparencyObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(reduceTransparencyObserver)
         }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshAppearance()
+    }
+
+    public override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        specularTopLine.frame = CGRect(x: cornerRadius * 0.7, y: bounds.height - 1.0, width: max(0, bounds.width - cornerRadius * 1.4), height: 0.75)
+        CATransaction.commit()
+    }
+
+    private func refreshAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+            layer?.borderColor = NordTheme.outerBorder.cgColor
+            specularTopLine.backgroundColor = NordTheme.specularTop.cgColor
+            solidFallback.layer?.backgroundColor = NordTheme.solidFallbackWindow.cgColor
+            solidFallback.isHidden = !reduce
+            if #available(macOS 26.0, *), let glass = glassViewRef as? NSGlassEffectView {
+                glass.tintColor = reduce ? NordTheme.solidFallbackWindow : tint
+            }
+            contentContainer.layer?.backgroundColor = (reduce ? NordTheme.solidFallbackWindow : scrim).cgColor
+        }
+    }
 }
 
 public class FirstClickView: NSView {
@@ -258,6 +376,11 @@ public final class CapsulePillButton: FirstClickView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateStyle()
+    }
+
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
@@ -277,7 +400,9 @@ public final class CapsulePillButton: FirstClickView {
     }
 
     public override func mouseDown(with event: NSEvent) {
-        layer?.setAffineTransform(CGAffineTransform(scaleX: 0.96, y: 0.96))
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            layer?.setAffineTransform(CGAffineTransform(scaleX: 0.97, y: 0.97))
+        }
     }
 
     public override func rightMouseDown(with event: NSEvent) {
@@ -318,26 +443,28 @@ public final class CapsulePillButton: FirstClickView {
     }
 
     private func updateStyle() {
-        if isDropTargeted {
-            layer?.backgroundColor = NordTheme.frostCyan.withAlphaComponent(0.28).cgColor
-            layer?.borderColor = NordTheme.frostCyan.withAlphaComponent(0.9).cgColor
-            label.textColor = NordTheme.primaryText
-        } else if isSelected && selectionDrawnExternally {
-            layer?.backgroundColor = NSColor.clear.cgColor
-            layer?.borderColor = NSColor.clear.cgColor
-            label.textColor = NordTheme.primaryText
-        } else if isSelected {
-            layer?.backgroundColor = NordTheme.pillActiveFill.cgColor
-            layer?.borderColor = NordTheme.pillActiveBorder.cgColor
-            label.textColor = NordTheme.primaryText
-        } else if isHovered {
-            layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
-            layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
-            label.textColor = NordTheme.primaryText.withAlphaComponent(0.90)
-        } else {
-            layer?.backgroundColor = NSColor.clear.cgColor
-            layer?.borderColor = NSColor.clear.cgColor
-            label.textColor = NordTheme.secondaryText
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if isDropTargeted {
+                layer?.backgroundColor = NordTheme.appleBlue.withAlphaComponent(0.24).cgColor
+                layer?.borderColor = NordTheme.appleBlue.withAlphaComponent(0.90).cgColor
+                label.textColor = NordTheme.primaryText
+            } else if isSelected && selectionDrawnExternally {
+                layer?.backgroundColor = NSColor.clear.cgColor
+                layer?.borderColor = NSColor.clear.cgColor
+                label.textColor = NordTheme.primaryText
+            } else if isSelected {
+                layer?.backgroundColor = NordTheme.pillActiveFill.cgColor
+                layer?.borderColor = NordTheme.pillActiveBorder.cgColor
+                label.textColor = NordTheme.primaryText
+            } else if isHovered {
+                layer?.backgroundColor = NordTheme.pillHoverFill.cgColor
+                layer?.borderColor = NordTheme.pillContainerBorder.cgColor
+                label.textColor = NordTheme.primaryText
+            } else {
+                layer?.backgroundColor = NSColor.clear.cgColor
+                layer?.borderColor = NSColor.clear.cgColor
+                label.textColor = NordTheme.secondaryText
+            }
         }
     }
 }
@@ -391,6 +518,11 @@ public final class CircularGlassButton: FirstClickView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateStyle()
+    }
+
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
@@ -410,7 +542,9 @@ public final class CircularGlassButton: FirstClickView {
     }
 
     public override func mouseDown(with event: NSEvent) {
-        layer?.setAffineTransform(CGAffineTransform(scaleX: 0.94, y: 0.94))
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            layer?.setAffineTransform(CGAffineTransform(scaleX: 0.94, y: 0.94))
+        }
     }
 
     public override func mouseUp(with event: NSEvent) {
@@ -422,17 +556,96 @@ public final class CircularGlassButton: FirstClickView {
     }
 
     private func updateStyle() {
-        if isHovered {
-            layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
-            layer?.borderColor = NSColor.white.withAlphaComponent(0.24).cgColor
-            iconView.contentTintColor = NordTheme.primaryText
-        } else {
-            layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
-            layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
-            iconView.contentTintColor = NordTheme.secondaryText
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = (isHovered ? NordTheme.pillActiveFill : NordTheme.pillContainerFill).cgColor
+            layer?.borderColor = (isHovered ? NordTheme.pillActiveBorder : NordTheme.pillContainerBorder).cgColor
+            if !isShowingCopied {
+                iconView.contentTintColor = isHovered ? NordTheme.primaryText : NordTheme.secondaryText
+            }
         }
-        if isShowingCopied { iconView.contentTintColor = .systemGreen }
     }
+}
+
+/// Decodes and plays animated GIFs via CGImageSource so GIF cards animate smoothly on-screen.
+public final class AnimatedGIFView: NSView {
+    private var frames: [CGImage] = []
+    private var delays: [TimeInterval] = []
+    private var frameIndex = 0
+    private var timer: Timer?
+    private var isPlaying = false
+    private let imageLayer = CALayer()
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        imageLayer.contentsGravity = .resizeAspectFill
+        imageLayer.masksToBounds = true
+        layer?.addSublayer(imageLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    public override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        imageLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    public func loadGIF(at url: URL) {
+        stop()
+        frames.removeAll()
+        delays.removeAll()
+        frameIndex = 0
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return }
+        let count = min(CGImageSourceGetCount(source), 90)
+        for i in 0..<count {
+            guard let img = CGImageSourceCreateImageAtIndex(source, i, nil) else { continue }
+            frames.append(img)
+            var delay: TimeInterval = 0.08
+            if let props = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [CFString: Any],
+               let gifProps = props[kCGImagePropertyGIFDictionary] as? [CFString: Any] {
+                if let unclamped = gifProps[kCGImagePropertyGIFUnclampedDelayTime] as? TimeInterval, unclamped > 0.01 {
+                    delay = unclamped
+                } else if let clamped = gifProps[kCGImagePropertyGIFDelayTime] as? TimeInterval, clamped > 0.01 {
+                    delay = clamped
+                }
+            }
+            delays.append(max(0.03, delay))
+        }
+        if let first = frames.first {
+            imageLayer.contents = first
+        }
+    }
+
+    public func start() {
+        guard frames.count > 1, !isPlaying, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        isPlaying = true
+        scheduleNext()
+    }
+
+    public func stop() {
+        isPlaying = false
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func scheduleNext() {
+        guard isPlaying, !frames.isEmpty else { return }
+        let delay = delays[frameIndex % delays.count]
+        timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            guard let self, self.isPlaying, !self.frames.isEmpty else { return }
+            self.frameIndex = (self.frameIndex + 1) % self.frames.count
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.imageLayer.contents = self.frames[self.frameIndex]
+            CATransaction.commit()
+            self.scheduleNext()
+        }
+    }
+
+    deinit { stop() }
 }
 
 public final class MediaCache: @unchecked Sendable {
