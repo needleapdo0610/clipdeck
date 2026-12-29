@@ -136,6 +136,37 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         HotkeyManager.shared.updateScreenshotHotkeys(settings.screenshot)
         NotificationCenter.default.addObserver(forName: Notification.Name("io.clipdeck.suppressNextCapture"), object: nil, queue: .main) { [weak self] _ in self?.monitor?.suppressNextCapture() }
         registerDistributedCommands()
+#if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--audit-isolated") {
+            monitor.stop()
+            HotkeyManager.shared.unregister()
+            if let idx = args.firstIndex(of: "--audit-appearance"), idx + 1 < args.count {
+                let mode = args[idx + 1].lowercased()
+                NSApp.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self else { return }
+                if args.contains("--audit-open-drawer") {
+                    self.drawer.show()
+                }
+                if args.contains("--audit-multi-select") {
+                    self.drawer.auditSelectFirstCards(2)
+                }
+                if args.contains("--audit-open-editor") {
+                    self.drawer.auditOpenEditor(mode: "text")
+                }
+                if args.contains("--audit-open-queue") {
+                    self.togglePasteQueue()
+                }
+                if let idx = args.firstIndex(of: "--audit-open-settings") {
+                    let section = (idx + 1 < args.count && !args[idx + 1].hasPrefix("--")) ? args[idx + 1] : "general"
+                    self.openSettings()
+                    self.settingsController?.selectSection(section)
+                }
+            }
+        }
+#endif
     }
 
     /// Opening Clipdeck again from Finder or Spotlight shows the drawer, which matters when the menu bar icon is hidden.
