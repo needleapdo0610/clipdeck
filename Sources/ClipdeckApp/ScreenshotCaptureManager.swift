@@ -30,7 +30,7 @@ public final class ScreenshotCaptureManager: NSObject {
         DispatchQueue.global(qos: .userInitiated).async {
             guard let data = Self.runCapture(arguments), let source = CGImageSourceCreateWithData(data as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return }
             if ocr { let text = OCRService().recognizeTextOrQR(in: image); DispatchQueue.main.async { if let text, !text.isEmpty { self.copyText(text) } else { FloatingToast.show("No text detected") } }; return }
-            DispatchQueue.main.async { self.saveClip(data, "Screenshot"); self.openEditor(image: image, title: "Screenshot") }
+            DispatchQueue.main.async { self.openEditor(image: image, title: "Screenshot", commitsUnmodifiedCopy: true) }
         }
     }
     private static func runCapture(_ arguments: [String]) -> Data? {
@@ -39,7 +39,9 @@ public final class ScreenshotCaptureManager: NSObject {
         let task = Process(); task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); task.arguments = arguments + [url.path]
         do { try task.run(); task.waitUntilExit(); guard task.terminationStatus == 0, let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }; return data } catch { NSLog("Clipdeck capture failed: %@", error.localizedDescription); return nil }
     }
-    public func openEditor(image: CGImage, title: String?) { onWillOpenEditor?(); AnnotationEditorWindowController.show(image: image, title: title, settings: settings, onCommitClip: saveClip, onOCRText: copyText) }
+    public func openEditor(image: CGImage, title: String?) { openEditor(image: image, title: title, commitsUnmodifiedCopy: false) }
+    /// Fresh captures are not in history yet, so their editor commits the image on Copy even when nothing was edited.
+    private func openEditor(image: CGImage, title: String?, commitsUnmodifiedCopy: Bool) { onWillOpenEditor?(); AnnotationEditorWindowController.show(image: image, title: title, settings: settings, onCommitClip: saveClip, onOCRText: copyText, commitsUnmodifiedCopy: commitsUnmodifiedCopy) }
     public func captureScrolling() { selectRegion(ocr: false, scrolling: true) }
     private func selectRegion(ocr: Bool, scrolling: Bool) {
         guard overlay == nil, hud == nil else { return }
@@ -57,9 +59,8 @@ public final class ScreenshotCaptureManager: NSObject {
                     let text = OCRService().recognizeTextOrQR(in: cropped)
                     DispatchQueue.main.async { if let text, !text.isEmpty { self.copyText(text) } else { FloatingToast.show("No text detected") } }
                 }
-            } else if let data = AnnotationRenderer.encodePNG(cropped) {
-                self.saveClip(data, "Screenshot")
-                self.openEditor(image: cropped, title: "Screenshot")
+            } else if AnnotationRenderer.encodePNG(cropped) != nil {
+                self.openEditor(image: cropped, title: "Screenshot", commitsUnmodifiedCopy: true)
             }
         }
         overlay = selector
@@ -103,6 +104,6 @@ public final class ScreenshotCaptureManager: NSObject {
     @objc private func stopScrolling() {
         timer?.invalidate(); timer = nil; hud?.orderOut(nil); hud = nil; let captured = frames; frames = []
         guard !captured.isEmpty else { FloatingToast.show("No frames captured"); return }
-        DispatchQueue.global(qos: .userInitiated).async { let result = ScrollingStitcher.stitch(frames: captured); guard let image = result.image, let data = AnnotationRenderer.encodePNG(image) else { DispatchQueue.main.async { FloatingToast.show("Could not stitch frames") }; return }; DispatchQueue.main.async { self.saveClip(data, "Scrolling Screenshot"); self.openEditor(image: image, title: "Scrolling Screenshot") } }
+        DispatchQueue.global(qos: .userInitiated).async { let result = ScrollingStitcher.stitch(frames: captured); guard let image = result.image, let data = AnnotationRenderer.encodePNG(image) else { DispatchQueue.main.async { FloatingToast.show("Could not stitch frames") }; return }; DispatchQueue.main.async { self.openEditor(image: image, title: "Scrolling Screenshot", commitsUnmodifiedCopy: true) } }
     }
 }
