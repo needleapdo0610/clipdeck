@@ -9,7 +9,8 @@ let package = Package(
     products: [
         .library(name: "ClipdeckCore", targets: ["ClipdeckCore"]),
         .executable(name: "Clipdeck", targets: ["ClipdeckApp"]),
-        .executable(name: "clipdeck-mcp", targets: ["ClipdeckMCP"])
+        .executable(name: "clipdeck-mcp", targets: ["ClipdeckMCP"]),
+        .executable(name: "clipdeck-cli", targets: ["ClipdeckCLI"])
     ],
     targets: [
         .target(
@@ -40,6 +41,13 @@ let package = Package(
         ),
         .executableTarget(
             name: "ClipdeckMCP",
+            dependencies: ["ClipdeckCore"],
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
+        .executableTarget(
+            name: "ClipdeckCLI",
             dependencies: ["ClipdeckCore"],
             swiftSettings: [
                 .swiftLanguageMode(.v5)

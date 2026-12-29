@@ -342,6 +342,7 @@ public struct ClipdeckSettings: Codable, Equatable, Sendable {
     public var hideDuringScreenSharing: Bool = false
     public var drawerHeight: Double?
     public var mcp: MCPAccessSettings = MCPAccessSettings()
+    public var autoCheckUpdates: Bool = false
 
     public static let defaultsKey = "io.clipdeck.settings.v1"
     public static let defaultDrawerShortcut = CaptureShortcut(keyCode: drawerShortcutKeyCode, modifiers: drawerShortcutModifiers, displayString: "⇧⌘V")
@@ -366,7 +367,7 @@ public struct ClipdeckSettings: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case historyLimit, ignoredBundleIDs, maskSecretsInPreview, pastePlainTextByDefault, launchAtLogin, screenshot
         case pasteDestination, cyclePinboardsOnRepeatShortcut, drawerShortcut, quickPasteModifier, plainTextModifier, hideMenuBarIcon
-        case retentionPolicy, pasteQueueShortcut, fetchLinkPreviews, ignoreConfidentialContent, ignoreTransientContent, hideDuringScreenSharing, drawerHeight, mcp
+        case retentionPolicy, pasteQueueShortcut, fetchLinkPreviews, ignoreConfidentialContent, ignoreTransientContent, hideDuringScreenSharing, drawerHeight, mcp, autoCheckUpdates
     }
 
     public init(from decoder: Decoder) throws {
@@ -393,6 +394,7 @@ public struct ClipdeckSettings: Codable, Equatable, Sendable {
         hideDuringScreenSharing = try values.decodeIfPresent(Bool.self, forKey: .hideDuringScreenSharing) ?? defaults.hideDuringScreenSharing
         drawerHeight = try values.decodeIfPresent(Double.self, forKey: .drawerHeight)
         mcp = try values.decodeIfPresent(MCPAccessSettings.self, forKey: .mcp) ?? defaults.mcp
+        autoCheckUpdates = try values.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? defaults.autoCheckUpdates
     }
 
     public var drawerShortcutConfig: DrawerShortcutConfig {

@@ -71,6 +71,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     private let mcpLegacyToggle = NSButton(checkboxWithTitle: "Allow legacy unauthenticated read-only clients (migration)", target: nil, action: nil)
     private let mcpClientsStack = NSStackView()
     private let mcpCredentialStore = KeychainMCPCredentialStore()
+    private let autoUpdateToggle = NSButton(checkboxWithTitle: "Check GitHub releases daily for updates (opt-in)", target: nil, action: nil)
 
     private func buildUI() {
         guard let content = window?.contentView else { return }
@@ -129,6 +130,9 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         hideIconToggle.action = #selector(hideIconChanged)
         hideIconToggle.font = SettingsStyle.bodyFont
         general.add(SettingsForm.row(nil, [hideIconToggle]))
+        autoUpdateToggle.target = self; autoUpdateToggle.action = #selector(toggleAutoUpdates)
+        autoUpdateToggle.state = settings.autoCheckUpdates ? .on : .off
+        general.add(SettingsForm.row("Updates:", [autoUpdateToggle]))
 
         general.add(SettingsForm.row("Open Clipdeck:", [drawerRecorder]))
         drawerRecorder.onRecordingStateChanged = { [weak self] recording in self?.recordingChanged(recording, by: self?.drawerRecorder) }
@@ -584,6 +588,11 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         refreshAccessibilityStatus()
     }
 
+
+    @objc private func toggleAutoUpdates() {
+        settings.autoCheckUpdates = (autoUpdateToggle.state == .on)
+        settings.save()
+    }
 
     @objc private func toggleMCPEnabled() {
         settings.mcp.enabled = (mcpEnabledToggle.state == .on)

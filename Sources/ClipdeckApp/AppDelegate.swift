@@ -190,6 +190,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(withTitle: menuTitle("Capture OCR Text", shortcut: settings.screenshot.ocrCapture), action: #selector(captureOCR), keyEquivalent: "")
             menu.addItem(withTitle: "New Code Shot", action: #selector(newCodeShot), keyEquivalent: "")
             menu.addItem(.separator())
+            let diagTitle = DiagnosticsLogger.shared.isRecording ? "Stop and Copy Diagnostics" : "Start Diagnostics"
+            menu.addItem(withTitle: diagTitle, action: #selector(toggleDiagnostics), keyEquivalent: "")
+            menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdatesManual), keyEquivalent: "")
             menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
             menu.addItem(withTitle: "Clear Unpinned History", action: #selector(clearUnpinned), keyEquivalent: "")
             menu.addItem(.separator())
@@ -226,6 +229,50 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         onboardingController?.refreshPermissions()
         onboardingController?.showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    
+    @objc private func toggleDiagnostics() {
+        if DiagnosticsLogger.shared.isRecording {
+            let report = DiagnosticsLogger.shared.stopAndExport()
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(report, forType: .string)
+            FloatingToast.show("Diagnostics copied (clipboard content excluded)")
+        } else {
+            DiagnosticsLogger.shared.start()
+            DiagnosticsLogger.shared.record(event: "menu.diagnostics_started", code: "OK")
+            FloatingToast.show("Diagnostics recording started")
+        }
+    }
+
+    @objc private func checkForUpdatesManual() {
+        let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        let checker = UpdateChecker()
+        Task { @MainActor in
+            let outcome = await checker.check(currentVersion: current, manual: true)
+            let alert = NSAlert()
+            switch outcome {
+            case .upToDate(let v):
+                alert.messageText = "Clipdeck is Up to Date"
+                alert.informativeText = "Version \(v) is the latest available release."
+                alert.addButton(withTitle: "OK")
+                alert.runModal()
+            case .available(let latest, let urlStr, let notes):
+                alert.messageText = "Update Available (\(latest))"
+                alert.informativeText = (notes?.isEmpty == false ? notes! : "A new Clipdeck release is available on GitHub.") + "\n\nOpen the release page to review and download?"
+                alert.addButton(withTitle: "Open Release Page")
+                alert.addButton(withTitle: "Later")
+                if alert.runModal() == .alertFirstButtonReturn, let u = URL(string: urlStr) {
+                    NSWorkspace.shared.open(u)
+                }
+            case .failed(let msg, _):
+                alert.alertStyle = .warning
+                alert.messageText = "Update Check Failed"
+                alert.informativeText = msg
+                alert.addButton(withTitle: "OK")
+                alert.runModal()
+            }
+        }
     }
 
     @objc private func openSettings() {

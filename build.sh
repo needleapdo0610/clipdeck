@@ -101,6 +101,7 @@ mkdir -p "$STAGE_BUNDLE/Contents/MacOS" "$STAGE_BUNDLE/Contents/Resources"
 
 cp "$BUILD_DIR/Clipdeck" "$STAGE_BUNDLE/Contents/MacOS/Clipdeck"
 cp "$BUILD_DIR/clipdeck-mcp" "$STAGE_BUNDLE/Contents/MacOS/clipdeck-mcp"
+cp "$BUILD_DIR/clipdeck-cli" "$STAGE_BUNDLE/Contents/MacOS/clipdeck-cli"
 cp "$ICON_TMP/AppIcon.icns" "$STAGE_BUNDLE/Contents/Resources/AppIcon.icns"
 
 cat << 'PLIST_EOF' > "$STAGE_BUNDLE/Contents/Info.plist"
