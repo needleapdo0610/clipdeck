@@ -381,6 +381,20 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         }
     }
 
+    /// The global opening shortcut: toggles the drawer, or cycles pinboards while open when that option is on.
+    public func handleActivationShortcut() {
+        if isVisible && settingsProvider().cyclePinboardsOnRepeatShortcut {
+            cyclePinboard(delta: 1)
+        } else {
+            toggle()
+        }
+    }
+
+    private func cyclePinboard(delta: Int) {
+        state.cyclePinboard(pinboardIDs: pinboards.map(\.id), delta: delta)
+        reloadData()
+    }
+
     public func show() {
         let front = NSWorkspace.shared.frontmostApplication
         if front?.bundleIdentifier != Bundle.main.bundleIdentifier {
@@ -544,7 +558,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         let item = clips[state.selectedIndex]
         transformController.dismiss()
         previewController.toggle(for: item, above: panel.frame, onOpen: item.openableURL == nil ? nil : { [weak self] in
-            self?.openLink(item)
+            self?.openItem(item)
         }, onEdit: { [weak self] in self?.onEditImage?(item) }, onOCR: { [weak self] in self?.onOCRImage?(item) }, onCopy: { [weak self] in
             self?.copyItem(item)
         }, onPaste: { [weak self] in
@@ -864,8 +878,11 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             guard let self, let index = self.index(of: card) else { return }
             self.selectCard(at: index)
         }
-        card.onOpen = item.openableURL == nil ? nil : { [weak self] in
-            self?.openLink(item)
+        card.onOpen = { [weak self] in
+            self?.openItem(item)
+        }
+        card.onOpenWith = { [weak self] appURL in
+            self?.openItem(item, withApplicationAt: appURL)
         }
         card.onCopy = { [weak self, weak card] in
             self?.copyItem(item)
@@ -1068,8 +1085,20 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     // MARK: - Paste Execution
 
     private func pasteItem(_ item: ClipItem, plainText: Bool) {
-        copyItem(item, plainText: plainText || settingsProvider().pastePlainTextByDefault)
-        finishPasteIntoPreviousApp()
+        let plain = plainText || settingsProvider().pastePlainTextByDefault
+        copyItem(item, plainText: plain)
+        deliverPasteboard(plainText: plain)
+    }
+
+    /// Every paste gesture (Return, double-click, numbered paste, menus, transforms) goes through the paste destination setting.
+    private func deliverPasteboard(plainText: Bool) {
+        switch PasteRouter.outcome(destination: settingsProvider().pasteDestination, plainText: plainText, accessibilityTrusted: AXIsProcessTrusted()) {
+        case .copyOnly(let toast):
+            dismiss()
+            FloatingToast.show(toast)
+        case .pasteIntoPreviousApp, .activatePreviousApp:
+            finishPasteIntoPreviousApp()
+        }
     }
 
     private func copyItem(_ item: ClipItem, plainText: Bool = false) {
@@ -1087,10 +1116,28 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         }
     }
 
-    private func openLink(_ item: ClipItem) {
-        guard let url = item.openableURL else { return }
+    private func openItem(_ item: ClipItem) {
+        switch ClipOpenTarget.resolve(for: item) {
+        case .url(let url), .file(let url):
+            dismiss()
+            if !NSWorkspace.shared.open(url) { FloatingToast.show("Could not open item") }
+        case .missingFile(let path):
+            FloatingToast.show("File not found: \((path as NSString).lastPathComponent)")
+        case .unsupported:
+            break
+        }
+    }
+
+    private func openItem(_ item: ClipItem, withApplicationAt appURL: URL) {
+        let resolution = ClipOpenTarget.resolve(for: item)
+        guard let url = resolution.openableURL else {
+            if case .missingFile(let path) = resolution { FloatingToast.show("File not found: \((path as NSString).lastPathComponent)") }
+            return
+        }
         dismiss()
-        NSWorkspace.shared.open(url)
+        NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            if error != nil { FloatingToast.show("Could not open item with \(FileManager.default.displayName(atPath: appURL.path))") }
+        }
     }
 
     private func pasteString(_ text: String) {
@@ -1098,7 +1145,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         monitor.suppressNextCapture()
         pb.clearContents()
         pb.setString(text, forType: .string)
-        finishPasteIntoPreviousApp()
+        deliverPasteboard(plainText: false)
     }
 
     private func finishPasteIntoPreviousApp() {
@@ -1106,7 +1153,10 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         dismiss()
         targetApp?.activate(options: [])
 
-        guard AXIsProcessTrusted() else { return }
+        guard AXIsProcessTrusted() else {
+            FloatingToast.show(PasteRouter.accessibilityToast)
+            return
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) {
             let src = CGEventSource(stateID: .hidSystemState)
             let vDown = CGEvent(keyboardEventSource: src, virtualKey: 0x09, keyDown: true) // 'v'
@@ -1152,7 +1202,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             shift: flags.contains(.shift),
             option: flags.contains(.option),
             control: flags.contains(.control),
-            context: shortcutContext()
+            context: shortcutContext(),
+            config: settingsProvider().drawerShortcutConfig
         )
         switch action {
         case .none:
@@ -1171,8 +1222,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             }
             return true
         case .openLink:
-            guard state.selectedIndex < clips.count, clips[state.selectedIndex].openableURL != nil else { return false }
-            openLink(clips[state.selectedIndex])
+            guard state.selectedIndex < clips.count, ClipOpenTarget.resolve(for: clips[state.selectedIndex]) != .unsupported else { return false }
+            openItem(clips[state.selectedIndex])
             return true
         case .copyClip:
             guard state.selectedIndex < clips.count else { return true }
@@ -1187,10 +1238,10 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             guard state.selectedIndex < clips.count else { return true }
             pasteItem(clips[state.selectedIndex], plainText: action == .pastePlain)
             return true
-        case .quickPaste(let index):
+        case .quickPaste(let index), .quickPastePlain(let index):
             guard index < clips.count else { return true }
             selectCard(at: index)
-            pasteItem(clips[index], plainText: false)
+            pasteItem(clips[index], plainText: action == .quickPastePlain(index))
             return true
         case .preview:
             togglePreviewForSelected()
@@ -1214,6 +1265,20 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             return true
         case .moveRight:
             selectCard(at: state.moveSelection(delta: 1))
+            return true
+        case .moveFirst:
+            state.selectFirst()
+            selectCard(at: state.selectedIndex)
+            return true
+        case .moveLast:
+            state.selectLast()
+            selectCard(at: state.selectedIndex)
+            return true
+        case .previousPinboard:
+            cyclePinboard(delta: -1)
+            return true
+        case .nextPinboard:
+            cyclePinboard(delta: 1)
             return true
         case .transformUp:
             transformController.moveSelection(delta: -1)
@@ -1247,22 +1312,15 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             return true
         }
 
-        // Left / Right arrows
-        if event.keyCode == 123 {
+        // Left / Right arrows. ⌘← / ⌘→ belong to the search caret when ShortcutDispatcher declines them.
+        if event.keyCode == 123 && !mods.contains(.command) {
             let next = state.moveSelection(delta: -1)
             selectCard(at: next)
             return true
         }
-        if event.keyCode == 124 {
+        if event.keyCode == 124 && !mods.contains(.command) {
             let next = state.moveSelection(delta: 1)
             selectCard(at: next)
-            return true
-        }
-
-        // Return / Enter
-        if event.keyCode == 36 || event.keyCode == 76 {
-            guard state.selectedIndex < clips.count else { return true }
-            pasteItem(clips[state.selectedIndex], plainText: mods.contains(.shift))
             return true
         }
 
@@ -1282,15 +1340,6 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         if mods == .command && event.charactersIgnoringModifiers == "," {
             dismiss()
             onOpenSettings()
-            return true
-        }
-
-        // Cmd+1..9 -> Direct paste
-        if mods == .command, let ch = event.charactersIgnoringModifiers, let digit = Int(ch), digit >= 1, digit <= 9 {
-            let idx = digit - 1
-            if idx < clips.count {
-                pasteItem(clips[idx], plainText: false)
-            }
             return true
         }
 

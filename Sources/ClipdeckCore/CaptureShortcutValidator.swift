@@ -23,11 +23,11 @@ public enum CaptureShortcutFormatter {
 }
 public enum CaptureShortcutValidationResult: Equatable, Sendable { case valid(CaptureShortcut), invalid(reason: String), conflict(with: String) }
 public enum CaptureShortcutValidator {
-    public static func validate(keyCode: UInt32, modifiers: UInt32, for action: CaptureShortcutAction, in settings: ScreenshotSettings) -> CaptureShortcutValidationResult {
+    public static func validate(keyCode: UInt32, modifiers: UInt32, for action: CaptureShortcutAction, in settings: ScreenshotSettings, drawerShortcut: CaptureShortcut = ClipdeckSettings.defaultDrawerShortcut) -> CaptureShortcutValidationResult {
         let mask = modifiers & (cmdKey | shiftKey | optionKey | controlKey)
         guard let formatted = CaptureShortcutFormatter.displayString(keyCode: keyCode, modifiers: mask), keyCode != 53 else { return .invalid(reason: "Unsupported key") }
         guard mask & (cmdKey | optionKey | controlKey) != 0 || CaptureShortcutFormatter.isFunctionKey(keyCode) else { return .invalid(reason: "Include ⌘, ⌥, or ⌃ with a key") }
-        if keyCode == drawerShortcutKeyCode && mask == drawerShortcutModifiers { return .conflict(with: "Toggle Clipdeck drawer (⇧⌘V)") }
+        if drawerShortcut.matches(keyCode: keyCode, modifiers: mask) { return .conflict(with: "Toggle Clipdeck drawer (\(drawerShortcut.displayString))") }
         for other in CaptureShortcutAction.allCases where other != action { let shortcut = settings[other]; if shortcut.enabled && shortcut.keyCode == keyCode && shortcut.modifiers & (cmdKey | shiftKey | optionKey | controlKey) == mask { return .conflict(with: other.title) } }
         return .valid(CaptureShortcut(keyCode: keyCode, modifiers: mask, displayString: formatted))
     }

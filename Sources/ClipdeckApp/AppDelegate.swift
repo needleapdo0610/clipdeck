@@ -70,12 +70,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         translator = SelectionTranslator(monitor: monitor)
         MainActor.assumeIsolated { translator.prewarm() }
         setupStatusItem()
-        HotkeyManager.shared.registerDefaultHotkey { [weak self] in
-            self?.drawer.toggle()
+        let drawerHotkeyRegistered = HotkeyManager.shared.registerDefaultHotkey(settings.drawerShortcut) { [weak self] in
+            self?.drawer.handleActivationShortcut()
         }
+        // A hidden icon plus an unusable shortcut would leave no way in, so keep the icon for this session.
+        if !drawerHotkeyRegistered { statusItem.isVisible = true }
         HotkeyManager.shared.onCapture = { [weak self] id in self?.capture(id) }
         HotkeyManager.shared.updateScreenshotHotkeys(settings.screenshot)
         registerDistributedCommands()
+    }
+
+    /// Opening Clipdeck again from Finder or Spotlight shows the drawer, which matters when the menu bar icon is hidden.
+    public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        drawer?.show()
+        return false
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
@@ -95,13 +103,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             btn.target = self
             btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
+        statusItem.isVisible = !settings.hideMenuBarIcon
     }
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
         let event = NSApp.currentEvent
-        if event?.type == .rightMouseUp {
+        if MenuBarClickRouter.shouldShowMenu(isRightClick: event?.type == .rightMouseUp, controlPressed: event?.modifierFlags.contains(.control) == true) {
             let menu = NSMenu()
-            menu.addItem(withTitle: "Toggle Clipdeck (⇧⌘V)", action: #selector(toggleDrawer), keyEquivalent: "")
+            menu.addItem(withTitle: menuTitle("Toggle Clipdeck", shortcut: settings.drawerShortcut), action: #selector(toggleDrawer), keyEquivalent: "")
             let pauseTitle = monitor.isPaused ? "Resume Capture" : "Pause Capture"
             menu.addItem(withTitle: pauseTitle, action: #selector(togglePause), keyEquivalent: "")
             menu.addItem(.separator())
@@ -134,6 +143,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if settingsController == nil {
             settingsController = SettingsWindowController(settings: settings) { [weak self] updated in
                 self?.settings = updated
+                self?.statusItem.isVisible = !updated.hideMenuBarIcon
                 HotkeyManager.shared.updateScreenshotHotkeys(updated.screenshot)
                 try? self?.store.pruneToLimit(updated.historyLimit)
                 if self?.drawer.isVisible == true {

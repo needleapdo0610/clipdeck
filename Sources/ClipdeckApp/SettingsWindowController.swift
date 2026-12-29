@@ -10,6 +10,13 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     private let maskToggle = NSButton(checkboxWithTitle: "Mask API keys & Bearer tokens in card previews", target: nil, action: nil)
     private let plainToggle = NSButton(checkboxWithTitle: "Paste as plain text by default", target: nil, action: nil)
     private let loginToggle = NSButton(checkboxWithTitle: "Launch Clipdeck at login", target: nil, action: nil)
+    private let cycleToggle = NSButton(checkboxWithTitle: "Repeat opening shortcut to cycle pinboards", target: nil, action: nil)
+    private let hideIconToggle = NSButton(checkboxWithTitle: "Hide menu bar icon", target: nil, action: nil)
+    private let destinationPopup = NSPopUpButton()
+    private let quickModifierPopup = NSPopUpButton()
+    private let plainModifierPopup = NSPopUpButton()
+    private lazy var drawerRecorder = ShortcutRecorderControl(shortcut: settings.drawerShortcut)
+    private let generalWarning = NSTextField(labelWithString: "")
     private let ignoredAppsField = NSTextView()
     private var captureToggles: [NSButton] = []
     private var recorders: [ShortcutRecorderControl] = []
@@ -81,23 +88,44 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
 
         // General
         let general = SettingsSectionView(title: "General")
-        let choices = [100, 250, 500, 1000, 2500]
-        limitPopup.addItems(withTitles: choices.map { "\($0) clips" })
-        limitPopup.selectItem(at: choices.firstIndex(of: settings.historyLimit) ?? 2)
+        limitPopup.addItems(withTitles: Self.limitChoices.map { "\($0) clips" })
         limitPopup.target = self
         limitPopup.action = #selector(saveChanges)
         SettingsForm.fixedWidth(limitPopup, 140)
         general.add(SettingsForm.row("Unpinned history limit:", [limitPopup]))
-        for toggle in [maskToggle, plainToggle, loginToggle] {
+        destinationPopup.addItems(withTitles: PasteDestination.allCases.map(Self.title(for:)))
+        destinationPopup.target = self
+        destinationPopup.action = #selector(saveChanges)
+        SettingsForm.fixedWidth(destinationPopup, 180)
+        general.add(SettingsForm.row("When selecting a clip:", [destinationPopup]))
+        for toggle in [maskToggle, plainToggle, loginToggle, cycleToggle] {
             toggle.target = self
             toggle.action = #selector(saveChanges)
             toggle.font = SettingsStyle.bodyFont
             general.add(SettingsForm.row(nil, [toggle]))
         }
-        maskToggle.state = settings.maskSecretsInPreview ? .on : .off
-        plainToggle.state = settings.pastePlainTextByDefault ? .on : .off
-        loginToggle.state = settings.launchAtLogin ? .on : .off
-        general.add(SettingsForm.helper("Global shortcut: ⇧⌘V toggles the Clipdeck drawer.").row)
+        hideIconToggle.target = self
+        hideIconToggle.action = #selector(hideIconChanged)
+        hideIconToggle.font = SettingsStyle.bodyFont
+        general.add(SettingsForm.row(nil, [hideIconToggle]))
+
+        general.add(SettingsForm.row("Open Clipdeck:", [drawerRecorder]))
+        drawerRecorder.onRecordingStateChanged = { [weak self] recording in self?.recordingChanged(recording, by: self?.drawerRecorder) }
+        drawerRecorder.onKeyRecorded = { [weak self] key, modifiers in self?.recordDrawer(key: key, modifiers: modifiers) }
+        drawerRecorder.onClear = { [weak self] in self?.clearDrawerShortcut() }
+        quickModifierPopup.addItems(withTitles: QuickPasteModifier.allCases.map { "\($0.symbol) \($0.rawValue.capitalized)" })
+        plainModifierPopup.addItems(withTitles: PlainTextModifier.allCases.map { "\($0.symbol) \($0.rawValue.capitalized)" })
+        for popup in [quickModifierPopup, plainModifierPopup] {
+            popup.target = self
+            popup.action = #selector(modifiersChanged)
+            SettingsForm.fixedWidth(popup, 140)
+        }
+        general.add(SettingsForm.row("Numbered paste:", [quickModifierPopup]))
+        general.add(SettingsForm.row("Plain-text modifier:", [plainModifierPopup]))
+        generalWarning.textColor = SettingsStyle.warning; generalWarning.font = SettingsStyle.helperFont
+        generalWarning.lineBreakMode = .byTruncatingTail
+        generalWarning.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        general.add(SettingsForm.row(nil, [Self.glassButton("Reset", target: self, action: #selector(resetDrawerShortcuts)), generalWarning]))
         addSection(general)
 
         // Screenshots
@@ -108,13 +136,9 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
             toggle.state = settings.screenshot[action].enabled ? .on : .off; captureToggles.append(toggle)
             let recorder = ShortcutRecorderControl(shortcut: settings.screenshot[action]); recorders.append(recorder)
             shots.add(SettingsForm.row(action.title + ":", [recorder, toggle]))
-            recorder.onRecordingStateChanged = { [weak self, weak recorder] recording in
-                guard let self else { return }
-                if recording { self.recorders.filter { $0 !== recorder }.forEach { $0.stopRecording() }; self.translationSection.recorderControl.stopRecording() }
-                HotkeyManager.shared.setSuspended(self.recorders.contains(where: \.isRecording) || self.translationSection.recorderControl.isRecording)
-            }
+            recorder.onRecordingStateChanged = { [weak self, weak recorder] recording in self?.recordingChanged(recording, by: recorder) }
             recorder.onKeyRecorded = { [weak self] key, modifiers in self?.record(key: key, modifiers: modifiers, action: action) }
-            recorder.onClear = { [weak self] in guard let self else { return }; self.settings.screenshot[action].enabled = false; self.refreshShortcuts(); self.persistShortcuts() }
+            recorder.onClear = { [weak self] in guard let self else { return }; let previous = self.settings; self.settings.screenshot[action].enabled = false; self.refreshShortcuts(); self.persistShortcuts(previous: previous) }
         }
         shortcutWarning.textColor = SettingsStyle.warning; shortcutWarning.font = SettingsStyle.helperFont
         shortcutWarning.lineBreakMode = .byTruncatingTail
@@ -141,11 +165,10 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         let translation = SettingsSectionView(title: "Translation")
         translationSection.addViews(to: translation)
         translationSection.recorderControl.onRecordingStateChanged = { [weak self] recording in
-            guard let self else { return }
-            if recording { self.recorders.forEach { $0.stopRecording() } }
-            HotkeyManager.shared.setSuspended(self.translationSection.recorderControl.isRecording || self.recorders.contains(where: \.isRecording))
+            self?.recordingChanged(recording, by: self?.translationSection.recorderControl)
         }
         addSection(translation)
+        refreshControls()
 
         // Accessibility
         let access = SettingsSectionView(title: "Accessibility")
@@ -212,6 +235,20 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         mcp.add(SettingsForm.helper("Add this to the MCP settings of Claude Code or Codex.").row)
         mcp.add(SettingsForm.row(nil, [Self.glassButton("Copy MCP Config", target: self, action: #selector(copyMCPConfig))]))
         addSection(mcp)
+        scrollToTop()
+    }
+
+    public override func showWindow(_ sender: Any?) {
+        super.showWindow(sender)
+        scrollToTop()
+    }
+
+    private func scrollToTop() {
+        guard let stack, let scroll = stack.enclosingScrollView else { return }
+        window?.contentView?.layoutSubtreeIfNeeded()
+        let maxY = max(0, stack.frame.height - scroll.contentView.bounds.height)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: stack.isFlipped ? 0 : maxY))
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 
     /// Standard push button with the public glass bezel; solid when Reduce Transparency is on.
@@ -245,13 +282,24 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     private var stack: NSStackView?
     var renderScrollToBottom = false
 
+    private static let limitChoices = [100, 250, 500, 1000, 2500]
+
+    private static func title(for destination: PasteDestination) -> String {
+        switch destination {
+        case .directPaste: return "Paste to active app"
+        case .copyOnly: return "Copy to clipboard"
+        }
+    }
+
     @objc private func saveChanges() {
-        let choices = [100, 250, 500, 1000, 2500]
-        let idx = max(0, min(limitPopup.indexOfSelectedItem, choices.count - 1))
-        settings.historyLimit = choices[idx]
+        let previous = settings
+        let idx = max(0, min(limitPopup.indexOfSelectedItem, Self.limitChoices.count - 1))
+        settings.historyLimit = Self.limitChoices[idx]
+        settings.pasteDestination = PasteDestination.allCases[max(0, destinationPopup.indexOfSelectedItem)]
         settings.maskSecretsInPreview = (maskToggle.state == .on)
         settings.pastePlainTextByDefault = (plainToggle.state == .on)
         settings.launchAtLogin = (loginToggle.state == .on)
+        settings.cyclePinboardsOnRepeatShortcut = (cycleToggle.state == .on)
         if captureToggles.count == 4 {
             settings.screenshot.regionCapture.enabled = captureToggles[0].state == .on
             settings.screenshot.windowCapture.enabled = captureToggles[1].state == .on
@@ -265,14 +313,119 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
 
-        if settings.launchAtLogin {
-            try? SMAppService.mainApp.register()
-        } else {
-            try? SMAppService.mainApp.unregister()
+        guard commit(previous: previous) else { return }
+        if settings.launchAtLogin != previous.launchAtLogin {
+            if settings.launchAtLogin {
+                try? SMAppService.mainApp.register()
+            } else {
+                try? SMAppService.mainApp.unregister()
+            }
         }
+    }
 
-        settings.save()
+    /// Saves settings; on failure restores `previous`, resets the controls and reports the error.
+    @discardableResult
+    private func commit(previous: ClipdeckSettings) -> Bool {
+        guard settings.save() else {
+            settings = previous
+            refreshControls()
+            generalWarning.stringValue = "Could not save settings. The previous value was restored."
+            FloatingToast.show("Could not save settings")
+            return false
+        }
         onSettingsChanged(settings)
+        return true
+    }
+
+    private func refreshControls() {
+        limitPopup.selectItem(at: Self.limitChoices.firstIndex(of: settings.historyLimit) ?? 2)
+        destinationPopup.selectItem(at: PasteDestination.allCases.firstIndex(of: settings.pasteDestination) ?? 0)
+        maskToggle.state = settings.maskSecretsInPreview ? .on : .off
+        plainToggle.state = settings.pastePlainTextByDefault ? .on : .off
+        loginToggle.state = settings.launchAtLogin ? .on : .off
+        cycleToggle.state = settings.cyclePinboardsOnRepeatShortcut ? .on : .off
+        hideIconToggle.state = settings.hideMenuBarIcon ? .on : .off
+        drawerRecorder.shortcut = settings.drawerShortcut
+        quickModifierPopup.selectItem(at: QuickPasteModifier.allCases.firstIndex(of: settings.quickPasteModifier) ?? 0)
+        plainModifierPopup.selectItem(at: PlainTextModifier.allCases.firstIndex(of: settings.plainTextModifier) ?? 0)
+        folderLabel.stringValue = settings.screenshot.saveFolderPath.isEmpty ? "Ask where to save" : settings.screenshot.saveFolderPath
+        if templateField.stringValue != settings.screenshot.filenameTemplate { templateField.stringValue = settings.screenshot.filenameTemplate }
+        refreshShortcuts()
+    }
+
+    private func recordingChanged(_ recording: Bool, by source: ShortcutRecorderControl?) {
+        let all = recorders + [drawerRecorder, translationSection.recorderControl]
+        if recording { all.filter { $0 !== source }.forEach { $0.stopRecording() } }
+        HotkeyManager.shared.setSuspended(all.contains(where: \.isRecording))
+    }
+
+    // MARK: Opening shortcut, paste modifiers, menu bar icon
+
+    private func recordDrawer(key: UInt32, modifiers: UInt32) {
+        switch DrawerShortcutValidator.validate(keyCode: key, modifiers: modifiers, settings: settings, translation: TranslationSettings.load()) {
+        case .valid(let shortcut):
+            // The recorder resumes global hotkeys right after this callback; register once that has happened.
+            DispatchQueue.main.async { [weak self] in self?.applyDrawerShortcut(shortcut) }
+        case .invalid(let reason): generalWarning.stringValue = reason
+        case .conflict(let name): generalWarning.stringValue = "Conflicts with \(name)"
+        }
+    }
+
+    private func applyDrawerShortcut(_ shortcut: CaptureShortcut) {
+        let previous = settings
+        guard HotkeyManager.shared.updateDrawerHotkey(shortcut) else {
+            HotkeyManager.shared.updateDrawerHotkey(previous.drawerShortcut)
+            drawerRecorder.shortcut = previous.drawerShortcut
+            generalWarning.stringValue = "Could not register \(shortcut.displayString). Another app may be using it."
+            return
+        }
+        settings.drawerShortcut = shortcut
+        drawerRecorder.shortcut = shortcut
+        generalWarning.stringValue = ""
+        if !commit(previous: previous) { HotkeyManager.shared.updateDrawerHotkey(previous.drawerShortcut) }
+    }
+
+    private func clearDrawerShortcut() {
+        let previous = settings
+        if let warning = settings.clearDrawerShortcut() { generalWarning.stringValue = warning; return }
+        generalWarning.stringValue = ""
+        drawerRecorder.shortcut = settings.drawerShortcut
+        HotkeyManager.shared.updateDrawerHotkey(settings.drawerShortcut)
+        if !commit(previous: previous) { HotkeyManager.shared.updateDrawerHotkey(previous.drawerShortcut) }
+    }
+
+    @objc private func resetDrawerShortcuts() {
+        let previous = settings
+        generalWarning.stringValue = settings.resetDrawerShortcuts(translation: TranslationSettings.load()) ?? ""
+        if settings.drawerShortcut != previous.drawerShortcut, !HotkeyManager.shared.updateDrawerHotkey(settings.drawerShortcut) {
+            settings.drawerShortcut = previous.drawerShortcut
+            HotkeyManager.shared.updateDrawerHotkey(previous.drawerShortcut)
+            generalWarning.stringValue = "Could not register ⇧⌘V. Another app may be using it."
+        }
+        refreshControls()
+        if !commit(previous: previous) { HotkeyManager.shared.updateDrawerHotkey(previous.drawerShortcut) }
+    }
+
+    @objc private func modifiersChanged() {
+        let quick = QuickPasteModifier.allCases[max(0, quickModifierPopup.indexOfSelectedItem)]
+        let plain = PlainTextModifier.allCases[max(0, plainModifierPopup.indexOfSelectedItem)]
+        guard !DrawerShortcutConfig.conflicts(quickPaste: quick, plainText: plain) else {
+            refreshControls()
+            generalWarning.stringValue = "Numbered paste and plain-text modifiers must differ."
+            return
+        }
+        let previous = settings
+        settings.quickPasteModifier = quick
+        settings.plainTextModifier = plain
+        generalWarning.stringValue = ""
+        commit(previous: previous)
+    }
+
+    @objc private func hideIconChanged() {
+        let previous = settings
+        generalWarning.stringValue = settings.setHideMenuBarIcon(hideIconToggle.state == .on) ?? ""
+        hideIconToggle.state = settings.hideMenuBarIcon ? .on : .off
+        if settings != previous { commit(previous: previous) }
     }
 
     public func controlTextDidChange(_ obj: Notification) { updateTemplatePreview(); saveChanges() }
@@ -297,17 +450,20 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     private func refreshShortcuts() {
         for (index, action) in CaptureShortcutAction.allCases.enumerated() { let shortcut = settings.screenshot[action]; captureToggles[index].state = shortcut.enabled ? .on : .off; recorders[index].shortcut = shortcut }
     }
-    private func persistShortcuts() { settings.save(); onSettingsChanged(settings) }
+    private func persistShortcuts(previous: ClipdeckSettings) {
+        if !commit(previous: previous) { shortcutWarning.stringValue = "Could not save settings. The previous value was restored." }
+    }
     private func record(key: UInt32, modifiers: UInt32, action: CaptureShortcutAction) {
-        switch CaptureShortcutValidator.validate(keyCode: key, modifiers: modifiers, for: action, in: settings.screenshot) {
-        case .valid(let shortcut): settings.screenshot[action] = shortcut; shortcutWarning.stringValue = ""; refreshShortcuts(); persistShortcuts()
+        switch CaptureShortcutValidator.validate(keyCode: key, modifiers: modifiers, for: action, in: settings.screenshot, drawerShortcut: settings.drawerShortcut) {
+        case .valid(let shortcut): let previous = settings; settings.screenshot[action] = shortcut; shortcutWarning.stringValue = ""; refreshShortcuts(); persistShortcuts(previous: previous)
         case .invalid(let reason): shortcutWarning.stringValue = reason
         case .conflict(let name): shortcutWarning.stringValue = "Conflicts with \(name)"
         }
     }
-    @objc private func resetShortcuts() { settings.screenshot.resetShortcutsToDefaults(); shortcutWarning.stringValue = ""; refreshShortcuts(); persistShortcuts() }
-    public func windowWillClose(_ notification: Notification) { recorders.forEach { $0.stopRecording() }; translationSection.recorderControl.stopRecording() }
-    public func windowDidResignKey(_ notification: Notification) { recorders.forEach { $0.stopRecording() }; translationSection.recorderControl.stopRecording() }
+    @objc private func resetShortcuts() { let previous = settings; settings.screenshot.resetShortcutsToDefaults(); shortcutWarning.stringValue = ""; refreshShortcuts(); persistShortcuts(previous: previous) }
+    private func stopAllRecorders() { (recorders + [drawerRecorder, translationSection.recorderControl]).forEach { $0.stopRecording() } }
+    public func windowWillClose(_ notification: Notification) { stopAllRecorders() }
+    public func windowDidResignKey(_ notification: Notification) { stopAllRecorders() }
 
     public func windowDidBecomeKey(_ notification: Notification) {
         refreshAccessibilityStatus()

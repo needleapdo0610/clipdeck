@@ -213,7 +213,8 @@ final class TranslationSettingsSection: NSObject, NSTextFieldDelegate {
     func controlTextDidEndEditing(_ obj: Notification) { changed() }
 
     private func record(key: UInt32, modifiers: UInt32) {
-        switch TranslationShortcut.validate(keyCode: key, modifiers: modifiers, screenshots: ClipdeckSettings.load().screenshot) {
+        let app = ClipdeckSettings.load()
+        switch TranslationShortcut.validate(keyCode: key, modifiers: modifiers, screenshots: app.screenshot, drawerShortcut: app.drawerShortcut) {
         case .valid(let shortcut):
             settings.shortcut = shortcut
             recorder.shortcut = shortcut

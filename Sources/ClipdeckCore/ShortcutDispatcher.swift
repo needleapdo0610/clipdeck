@@ -7,11 +7,16 @@ public enum DrawerShortcut: Equatable, Sendable {
     case openLink
     case pastePlain
     case quickPaste(Int)
+    case quickPastePlain(Int)
     case preview
     case transform
     case deleteClip
     case moveLeft
     case moveRight
+    case moveFirst
+    case moveLast
+    case previousPinboard
+    case nextPinboard
     case transformUp
     case transformDown
     case editLabels
@@ -51,6 +56,8 @@ public struct ShortcutContext: Equatable, Sendable {
 public enum ShortcutDispatcher {
     /// keyCode for ⌘1 through ⌘9.
     public static let digitKeyCodes: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
+    /// keyCode for keypad 1 through 9.
+    public static let keypadDigitKeyCodes: [UInt16] = [83, 84, 85, 86, 87, 88, 89, 91, 92]
 
     public static func action(
         keyCode: UInt16,
@@ -58,22 +65,27 @@ public enum ShortcutDispatcher {
         shift: Bool,
         option: Bool = false,
         control: Bool = false,
-        context: ShortcutContext
+        context: ShortcutContext,
+        config: DrawerShortcutConfig = .default
     ) -> DrawerShortcut {
         if context.hasMarkedText { return .none }
+
+        // Numbered and Return paste match the exact configured modifier set, which may include ⌥ or ⌃.
+        let pressed = (command ? cmdKey : 0) | (shift ? shiftKey : 0) | (option ? optionKey : 0) | (control ? controlKey : 0)
+        if let index = digitKeyCodes.firstIndex(of: keyCode) ?? keypadDigitKeyCodes.firstIndex(of: keyCode) {
+            if pressed == config.quickPasteMask { return .quickPaste(index) }
+            if pressed == config.quickPastePlainMask { return .quickPastePlain(index) }
+        }
+        if keyCode == 36 || keyCode == 76 {
+            if pressed == 0 { return .paste }
+            if pressed == config.plainTextMask { return .pastePlain }
+            return .none
+        }
+
         if option || control { return .none }
 
         if keyCode == 53 && !command && !shift {
             return .escape
-        }
-
-        if keyCode == 36 || keyCode == 76 {
-            if command { return .none }
-            return shift ? .pastePlain : .paste
-        }
-
-        if command && !shift, let index = digitKeyCodes.firstIndex(of: keyCode) {
-            return .quickPaste(index)
         }
 
         if command && !shift && keyCode == 8 {
@@ -112,6 +124,19 @@ public enum ShortcutDispatcher {
                 return .none
             }
             return .deleteClip
+        }
+
+        // ⌘↑ ⌘↓ jump to the first or last card; ⌘← ⌘→ switch pinboards. Editing a search keeps caret movement.
+        if command && !shift && (123...126).contains(keyCode) {
+            if !context.searchIsEmpty && context.searchIsEditing && !context.cardSelectedForPreview {
+                return .none
+            }
+            switch keyCode {
+            case 126: return .moveFirst
+            case 125: return .moveLast
+            case 123: return .previousPinboard
+            default: return .nextPinboard
+            }
         }
 
         if !command && !shift && keyCode == 123 {

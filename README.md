@@ -33,7 +33,7 @@ In Settings, enable or disable the four screenshot shortcuts and click a shortcu
 
 | Shortcut | Action |
 | --- | --- |
-| ⇧⌘V | Toggle Clipdeck drawer |
+| ⇧⌘V | Toggle Clipdeck drawer (customizable; press again to cycle pinboards if enabled) |
 | ⇧⌘2 | Region capture |
 | ⇧⌘3 | Window capture |
 | ⌥⇧⌘S | Scrolling capture |
@@ -42,14 +42,20 @@ In Settings, enable or disable the four screenshot shortcuts and click a shortcu
 | ⌥⇧⌘L | Show the translation in a card without replacing |
 | Type anything | Live filter clips and screenshot OCR text |
 | ← / → | Navigate cards |
+| ⌘↑ / ⌘↓ | Jump to the first / last card |
+| ⌘← / ⌘→ | Previous / next pinboard (wraps around, including All) |
 | ⏎ | Paste selected clip into previous app |
 | ⇧⏎ | Paste as plain text |
 | ⌘1 – ⌘9 | Direct paste one of the first 9 cards |
+| ⇧⌘1 – ⇧⌘9 | Paste one of the first 9 cards as plain text (⇧⌘2 and ⇧⌘3 trigger the capture shortcuts while those are enabled) |
+| ⌘O | Open the selected link, file, or image |
 | Space | Toggle Quick Preview sheet |
 | ⌘K | Open Transform & Paste popover |
 | ⌘R | Edit the selected clip's title and keywords |
 | ⌫ / ⌘⌫ | Delete selected clip |
 | Esc / Click outside | Dismiss immediately |
+
+In Settings → General you can record a different opening shortcut, choose the modifier for numbered paste (⌘, ⌥, or ⌃) and for plain-text paste (⇧, ⌥, or ⌃; it also applies to ⏎), and choose whether selecting a clip pastes into the active app or only copies it to the clipboard. Without Accessibility access, Clipdeck copies the clip and shows a reminder instead of pasting. Right-click or Control-click the menu bar icon for its menu. The menu bar icon can be hidden once an opening shortcut is set; launching Clipdeck again opens the drawer.
 
 ## Translate Selection
 

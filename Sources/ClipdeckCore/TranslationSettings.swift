@@ -84,11 +84,13 @@ public enum TranslationShortcut {
     /// Code Shot is fixed at ⇧⌘M.
     public static let codeShot = (keyCode: UInt32(46), modifiers: UInt32(768))
 
-    public static func validate(keyCode: UInt32, modifiers: UInt32, screenshots: ScreenshotSettings) -> CaptureShortcutValidationResult {
+    public static func validate(keyCode: UInt32, modifiers: UInt32, screenshots: ScreenshotSettings, drawerShortcut: CaptureShortcut = ClipdeckSettings.defaultDrawerShortcut) -> CaptureShortcutValidationResult {
         let mask = modifiers & (cmdKey | shiftKey | optionKey | controlKey)
         guard let formatted = CaptureShortcutFormatter.displayString(keyCode: keyCode, modifiers: mask), keyCode != 53 else { return .invalid(reason: "Unsupported key") }
         guard mask & (cmdKey | optionKey | controlKey) != 0 || CaptureShortcutFormatter.isFunctionKey(keyCode) else { return .invalid(reason: "Include ⌘, ⌥, or ⌃ with a key") }
-        if keyCode == drawerShortcutKeyCode && mask == drawerShortcutModifiers { return .conflict(with: "Toggle Clipdeck drawer (⇧⌘V)") }
+        if drawerShortcut.matches(keyCode: keyCode, modifiers: mask) || drawerShortcut.matches(keyCode: keyCode, modifiers: mask | optionKey) {
+            return .conflict(with: "Toggle Clipdeck drawer (\(drawerShortcut.displayString))")
+        }
         if keyCode == codeShot.keyCode && mask == codeShot.modifiers { return .conflict(with: "Code Shot (⇧⌘M)") }
         for action in CaptureShortcutAction.allCases {
             let other = screenshots[action]
@@ -98,11 +100,11 @@ public enum TranslationShortcut {
     }
 
     /// True when another Clipdeck shortcut already uses the translation shortcut.
-    public static func conflicts(translation: TranslationSettings, screenshots: ScreenshotSettings) -> Bool {
+    public static func conflicts(translation: TranslationSettings, screenshots: ScreenshotSettings, drawerShortcut: CaptureShortcut = ClipdeckSettings.defaultDrawerShortcut) -> Bool {
         let s = translation.shortcut
         guard s.enabled else { return false }
         let mask = cmdKey | shiftKey | optionKey | controlKey
-        if s.keyCode == drawerShortcutKeyCode && s.modifiers & mask == drawerShortcutModifiers { return true }
+        if drawerShortcut.matches(keyCode: s.keyCode, modifiers: s.modifiers) || drawerShortcut.matches(keyCode: s.keyCode, modifiers: s.modifiers | optionKey) { return true }
         if s.keyCode == codeShot.keyCode && s.modifiers & mask == codeShot.modifiers { return true }
         return CaptureShortcutAction.allCases.contains { let o = screenshots[$0]; return o.enabled && o.keyCode == s.keyCode && o.modifiers & mask == s.modifiers & mask }
     }

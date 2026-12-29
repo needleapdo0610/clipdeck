@@ -47,6 +47,7 @@ public final class ClipCardView: FirstClickView {
     public var onOCRImage: (() -> Void)?
     public var onCopy: (() -> Void)?
     public var onOpen: (() -> Void)?
+    public var onOpenWith: ((URL) -> Void)?
     public var onPaste: ((Bool) -> Void)?
     public var onPreview: (() -> Void)?
     public var onTransform: (() -> Void)?
@@ -917,7 +918,7 @@ public final class ClipCardView: FirstClickView {
         }
         add("Transform  ⌘K", #selector(menuTransform))
         add("Quick Preview  Space", #selector(menuPreview))
-        if item.openableURL != nil { add("Open in Browser  ⌘O", #selector(menuOpen)) }
+        addOpenItems(to: menu)
         menu.addItem(.separator())
         add(item.hasLabels ? "Edit Title & Keywords  ⌘R" : "Add Title & Keywords  ⌘R", #selector(menuEditLabels))
         add("Delete", #selector(menuDelete))
@@ -1037,11 +1038,7 @@ public final class ClipCardView: FirstClickView {
         previewItem.target = self
         menu.addItem(previewItem)
 
-        if item.openableURL != nil {
-            let openItem = NSMenuItem(title: "Open in Browser (⌘O)", action: #selector(menuOpen), keyEquivalent: "")
-            openItem.target = self
-            menu.addItem(openItem)
-        }
+        addOpenItems(to: menu)
 
         if item.kind == .image {
             let edit = NSMenuItem(title: "Edit / Annotate", action: #selector(menuEditImage), keyEquivalent: ""); edit.target = self; menu.addItem(edit)
@@ -1091,6 +1088,49 @@ public final class ClipCardView: FirstClickView {
     @objc private func menuPastePlain() { onPaste?(true) }
     @objc private func menuPreview() { onPreview?() }
     @objc private func menuOpen() { onOpen?() }
+    @objc private func menuOpenWith(_ sender: NSMenuItem) {
+        if let appURL = sender.representedObject as? URL { onOpenWith?(appURL) }
+    }
+
+    /// Adds "Open …" and, when the target exists, an "Open With" submenu of apps that can open it.
+    private func addOpenItems(to menu: NSMenu) {
+        guard onOpen != nil else { return }
+        let resolution = ClipOpenTarget.resolve(for: item)
+        guard resolution != .unsupported else { return }
+        let title: String
+        switch item.kind {
+        case .link: title = "Open in Browser (⌘O)"
+        case .image: title = "Open Image (⌘O)"
+        default: title = "Open File (⌘O)"
+        }
+        let open = NSMenuItem(title: title, action: #selector(menuOpen), keyEquivalent: "")
+        open.target = self
+        menu.addItem(open)
+
+        guard onOpenWith != nil, let url = resolution.openableURL else { return }
+        let workspace = NSWorkspace.shared
+        let defaultApp = workspace.urlForApplication(toOpen: url)
+        let apps = workspace.urlsForApplications(toOpen: url)
+            .map { (url: $0, name: FileManager.default.displayName(atPath: $0.path)) }
+            .sorted { lhs, rhs in
+                if (lhs.url == defaultApp) != (rhs.url == defaultApp) { return lhs.url == defaultApp }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
+        guard !apps.isEmpty else { return }
+        let submenu = NSMenu()
+        for app in apps {
+            let entry = NSMenuItem(title: app.name, action: #selector(menuOpenWith(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.representedObject = app.url
+            let icon = workspace.icon(forFile: app.url.path)
+            icon.size = NSSize(width: 16, height: 16)
+            entry.image = icon
+            submenu.addItem(entry)
+        }
+        let root = NSMenuItem(title: "Open With", action: nil, keyEquivalent: "")
+        root.submenu = submenu
+        menu.addItem(root)
+    }
     @objc private func menuTransform() { onTransform?() }
     @objc private func menuDelete() { onDelete?() }
     @objc private func menuEditLabels() { onEditLabels?() }

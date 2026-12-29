@@ -216,6 +216,18 @@ public struct ClipQuery: Equatable, Sendable {
     }
 }
 
+public enum PasteDestination: String, Codable, Equatable, CaseIterable, Sendable {
+    case directPaste, copyOnly
+}
+
+public enum QuickPasteModifier: String, Codable, Equatable, CaseIterable, Sendable {
+    case command, option, control
+}
+
+public enum PlainTextModifier: String, Codable, Equatable, CaseIterable, Sendable {
+    case shift, option, control
+}
+
 public struct ClipdeckSettings: Codable, Equatable, Sendable {
     public var historyLimit: Int
     public var ignoredBundleIDs: [String]
@@ -223,8 +235,15 @@ public struct ClipdeckSettings: Codable, Equatable, Sendable {
     public var pastePlainTextByDefault: Bool
     public var launchAtLogin: Bool
     public var screenshot: ScreenshotSettings
+    public var pasteDestination: PasteDestination = .directPaste
+    public var cyclePinboardsOnRepeatShortcut: Bool = false
+    public var drawerShortcut: CaptureShortcut = ClipdeckSettings.defaultDrawerShortcut
+    public var quickPasteModifier: QuickPasteModifier = .command
+    public var plainTextModifier: PlainTextModifier = .shift
+    public var hideMenuBarIcon: Bool = false
 
     public static let defaultsKey = "io.clipdeck.settings.v1"
+    public static let defaultDrawerShortcut = CaptureShortcut(keyCode: drawerShortcutKeyCode, modifiers: drawerShortcutModifiers, displayString: "⇧⌘V")
 
     public init(
         historyLimit: Int = 500,
@@ -244,6 +263,7 @@ public struct ClipdeckSettings: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case historyLimit, ignoredBundleIDs, maskSecretsInPreview, pastePlainTextByDefault, launchAtLogin, screenshot
+        case pasteDestination, cyclePinboardsOnRepeatShortcut, drawerShortcut, quickPasteModifier, plainTextModifier, hideMenuBarIcon
     }
 
     public init(from decoder: Decoder) throws {
@@ -255,6 +275,22 @@ public struct ClipdeckSettings: Codable, Equatable, Sendable {
         pastePlainTextByDefault = try values.decodeIfPresent(Bool.self, forKey: .pastePlainTextByDefault) ?? defaults.pastePlainTextByDefault
         launchAtLogin = try values.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? defaults.launchAtLogin
         screenshot = try values.decodeIfPresent(ScreenshotSettings.self, forKey: .screenshot) ?? defaults.screenshot
+        // An enum value written by a newer build falls back to its default instead of resetting every setting.
+        pasteDestination = (try? values.decodeIfPresent(PasteDestination.self, forKey: .pasteDestination)) ?? defaults.pasteDestination
+        cyclePinboardsOnRepeatShortcut = try values.decodeIfPresent(Bool.self, forKey: .cyclePinboardsOnRepeatShortcut) ?? defaults.cyclePinboardsOnRepeatShortcut
+        drawerShortcut = try values.decodeIfPresent(CaptureShortcut.self, forKey: .drawerShortcut) ?? defaults.drawerShortcut
+        quickPasteModifier = (try? values.decodeIfPresent(QuickPasteModifier.self, forKey: .quickPasteModifier)) ?? defaults.quickPasteModifier
+        plainTextModifier = (try? values.decodeIfPresent(PlainTextModifier.self, forKey: .plainTextModifier)) ?? defaults.plainTextModifier
+        hideMenuBarIcon = try values.decodeIfPresent(Bool.self, forKey: .hideMenuBarIcon) ?? defaults.hideMenuBarIcon
+    }
+
+    public var drawerShortcutConfig: DrawerShortcutConfig {
+        DrawerShortcutConfig(quickPasteModifier: quickPasteModifier, plainTextModifier: plainTextModifier)
+    }
+
+    /// The menu bar icon may only be hidden while a global shortcut can still open the drawer.
+    public static func canHideMenuBarIcon(drawerShortcut: CaptureShortcut) -> Bool {
+        drawerShortcut.enabled
     }
 
     public static func load(from defaults: UserDefaults = .standard) -> ClipdeckSettings {
@@ -265,10 +301,15 @@ public struct ClipdeckSettings: Codable, Equatable, Sendable {
         return decoded
     }
 
-    public func save(to defaults: UserDefaults = .standard) {
-        if let data = try? JSONEncoder().encode(self) {
-            defaults.set(data, forKey: Self.defaultsKey)
-        }
+    /// Returns false when the settings could not be encoded, so callers can roll back and report it.
+    @discardableResult
+    public func save(
+        to defaults: UserDefaults = .standard,
+        encode: (ClipdeckSettings) throws -> Data = { try JSONEncoder().encode($0) }
+    ) -> Bool {
+        guard let data = try? encode(self) else { return false }
+        defaults.set(data, forKey: Self.defaultsKey)
+        return true
     }
 }
 
@@ -338,6 +379,26 @@ public struct DrawerState: Equatable, Sendable {
             selectedIndex = min(previousSelected, itemsCount - 1)
         }
         return true
+    }
+
+    public mutating func selectFirst() {
+        select(index: 0)
+    }
+
+    public mutating func selectLast() {
+        select(index: itemsCount - 1)
+    }
+
+    /// Moves the active pinboard by delta through [All] + pinboardIDs, wrapping at both ends.
+    /// An active pinboard that no longer exists counts as All. Returns the new pinboard; nil means All.
+    @discardableResult
+    public mutating func cyclePinboard(pinboardIDs: [String], delta: Int) -> String? {
+        let order: [String?] = [nil] + pinboardIDs
+        let current = order.firstIndex(of: activePinboardID) ?? 0
+        let next = ((current + delta) % order.count + order.count) % order.count
+        activePinboardID = order[next]
+        selectedIndex = 0
+        return activePinboardID
     }
 
     public mutating func resetFilters() {

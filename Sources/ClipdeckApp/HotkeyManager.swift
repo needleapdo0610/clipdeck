@@ -11,8 +11,12 @@ public final class HotkeyManager {
     private var lastSettings = ScreenshotSettings()
     private var onToggle: (() -> Void)?
     private var translation = TranslationSettings.load()
+    private var drawerShortcut = ClipdeckSettings.defaultDrawerShortcut
     private init() {}
-    public func registerDefaultHotkey(onToggle: @escaping () -> Void) {
+    /// Returns false when the opening shortcut is enabled but could not be registered.
+    @discardableResult
+    public func registerDefaultHotkey(_ shortcut: CaptureShortcut = ClipdeckSettings.defaultDrawerShortcut, onToggle: @escaping () -> Void) -> Bool {
+        drawerShortcut = shortcut
         self.onToggle = onToggle
         if handler == nil {
             var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
@@ -25,18 +29,35 @@ public final class HotkeyManager {
                 return noErr
             }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
         }
-        if !suspended { register(id: 1, key: drawerShortcutKeyCode, modifiers: drawerShortcutModifiers) }
+        return suspended || registerDrawerHotkey()
     }
-    private func register(id: UInt32, key: UInt32, modifiers: UInt32) {
+    /// Stores and registers the global shortcut that opens the drawer. Returns false only when registration failed;
+    /// a cleared shortcut, or one stored while hotkeys are suspended, counts as success.
+    @discardableResult
+    public func updateDrawerHotkey(_ shortcut: CaptureShortcut) -> Bool {
+        drawerShortcut = shortcut
+        guard !suspended, onToggle != nil else { return true }
+        return registerDrawerHotkey()
+    }
+    @discardableResult
+    private func registerDrawerHotkey() -> Bool {
+        if let old = refs.removeValue(forKey: 1) { UnregisterEventHotKey(old) }
+        guard drawerShortcut.enabled else { return true }
+        return register(id: 1, key: drawerShortcut.keyCode, modifiers: drawerShortcut.modifiers)
+    }
+    @discardableResult
+    private func register(id: UInt32, key: UInt32, modifiers: UInt32) -> Bool {
         if let old = refs.removeValue(forKey: id) { UnregisterEventHotKey(old) }
         var ref: EventHotKeyRef?
         let status = RegisterEventHotKey(key, modifiers, EventHotKeyID(signature: OSType(0x434C5044), id: id), GetApplicationEventTarget(), 0, &ref)
-        if status == noErr, let ref { refs[id] = ref } else { NSLog("Clipdeck could not register hotkey %u (%d)", id, status) }
+        if status == noErr, let ref { refs[id] = ref; return true }
+        NSLog("Clipdeck could not register hotkey %u (%d)", id, status)
+        return false
     }
     public func setSuspended(_ suspended: Bool) {
         guard self.suspended != suspended else { return }; self.suspended = suspended
         if suspended { refs.values.forEach { UnregisterEventHotKey($0) }; refs.removeAll() }
-        else { if onToggle != nil { register(id: 1, key: drawerShortcutKeyCode, modifiers: drawerShortcutModifiers) }; updateScreenshotHotkeys(lastSettings) }
+        else { if onToggle != nil { registerDrawerHotkey() }; updateScreenshotHotkeys(lastSettings) }
     }
     public func updateScreenshotHotkeys(_ config: ScreenshotSettings) {
         lastSettings = config
@@ -59,7 +80,7 @@ public final class HotkeyManager {
         if let old = refs.removeValue(forKey: 7) { UnregisterEventHotKey(old) }
         if let old = refs.removeValue(forKey: 8) { UnregisterEventHotKey(old) }
         guard translation.shortcut.enabled else { return }
-        if TranslationShortcut.conflicts(translation: translation, screenshots: lastSettings) { NSLog("Clipdeck translation hotkey conflicts with another shortcut"); return }
+        if TranslationShortcut.conflicts(translation: translation, screenshots: lastSettings, drawerShortcut: drawerShortcut) { NSLog("Clipdeck translation hotkey conflicts with another shortcut"); return }
         register(id: 7, key: translation.shortcut.keyCode, modifiers: translation.shortcut.modifiers)
         registerPreviewHotkey()
     }
