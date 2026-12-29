@@ -7,7 +7,7 @@ import CoreGraphics
 public final class PasteQueuePanelController: NSObject {
     public let queue: PasteQueue
     private let panel: NSPanel
-    private let glassView: NSVisualEffectView
+    private let glassView: GlassSurfaceView
     private let countBadge = NSTextField(labelWithString: "0")
     private let statusLabel = NSTextField(labelWithString: "Copying adds to queue · ⌘V pastes next")
     private let plainTextButton = NSButton(title: "Plain", target: nil, action: nil)
@@ -44,15 +44,7 @@ public final class PasteQueuePanelController: NSObject {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.hidesOnDeactivate = false
 
-        glassView = NSVisualEffectView()
-        glassView.material = .hudWindow
-        glassView.blendingMode = .behindWindow
-        glassView.state = .active
-        glassView.wantsLayer = true
-        glassView.layer?.cornerRadius = 16
-        glassView.layer?.masksToBounds = true
-        glassView.layer?.borderWidth = 1
-        glassView.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        glassView = GlassSurfaceView(cornerRadius: 16)
 
         super.init()
         buildUI()
@@ -76,7 +68,7 @@ public final class PasteQueuePanelController: NSObject {
             self.refreshUI()
             self.syncEventTap()
         }
-        glassView.addSubview(root)
+        glassView.contentContainer.addSubview(root)
         panel.contentView = glassView
 
         let titleLabel = NSTextField(labelWithString: "Paste Queue")
@@ -140,7 +132,7 @@ public final class PasteQueuePanelController: NSObject {
         listStack.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
         listStack.translatesAutoresizingMaskIntoConstraints = false
 
-        let docView = NSView()
+        let docView = FlippedDocumentView()
         docView.translatesAutoresizingMaskIntoConstraints = false
         docView.addSubview(listStack)
         scrollView.documentView = docView
@@ -157,10 +149,10 @@ public final class PasteQueuePanelController: NSObject {
         root.addSubview(emptyLabel)
 
         NSLayoutConstraint.activate([
-            root.topAnchor.constraint(equalTo: glassView.topAnchor),
-            root.bottomAnchor.constraint(equalTo: glassView.bottomAnchor),
-            root.leadingAnchor.constraint(equalTo: glassView.leadingAnchor),
-            root.trailingAnchor.constraint(equalTo: glassView.trailingAnchor),
+            root.topAnchor.constraint(equalTo: glassView.contentContainer.topAnchor),
+            root.bottomAnchor.constraint(equalTo: glassView.contentContainer.bottomAnchor),
+            root.leadingAnchor.constraint(equalTo: glassView.contentContainer.leadingAnchor),
+            root.trailingAnchor.constraint(equalTo: glassView.contentContainer.trailingAnchor),
 
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
@@ -511,4 +503,8 @@ private final class QueueRowView: NSView {
     @objc private func ctxPaste() { onDoubleClick?() }
     @objc private func ctxUp() { onMoveUp?() }
     @objc private func ctxDown() { onMoveDown?() }
+}
+
+private final class FlippedDocumentView: NSView {
+    override var isFlipped: Bool { true }
 }
