@@ -42,17 +42,18 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         self.onSettingsChanged = onSettingsChanged
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 760),
+            contentRect: NSRect(x: 0, y: 0, width: 780, height: 620),
             styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = "Clipdeck Settings"
+        window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.isOpaque = true
+        window.isOpaque = false
         window.backgroundColor = SettingsStyle.windowBackground
-        window.contentMinSize = NSSize(width: 520, height: 420)
-        window.minSize = NSSize(width: 520, height: 420)
+        window.contentMinSize = NSSize(width: 680, height: 480)
+        window.minSize = NSSize(width: 680, height: 480)
         window.center()
 
         super.init(window: window)
@@ -73,32 +74,154 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     private let mcpCredentialStore = KeychainMCPCredentialStore()
     private let autoUpdateToggle = NSButton(checkboxWithTitle: "Check GitHub releases daily for updates (opt-in)", target: nil, action: nil)
 
+    private struct SidebarEntry {
+        let id: String
+        let title: String
+        let symbol: String
+        let color: NSColor
+        let section: SettingsSectionView
+    }
+    private var sidebarEntries: [SidebarEntry] = []
+    private var sidebarRows: [SettingsSidebarRowView] = []
+    private let paneTitleLabel = NSTextField(labelWithString: "General")
+    private var activeSectionID: String = "general"
+
     private func buildUI() {
         guard let content = window?.contentView else { return }
+        content.wantsLayer = true
+
+        // Left Liquid Glass sidebar (matching macOS 27 System Settings & Ledge)
+        let sidebarGlass = GlassSurfaceView(cornerRadius: 0)
+        sidebarGlass.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(sidebarGlass)
+
+        let appHeader = NSStackView()
+        appHeader.orientation = .horizontal
+        appHeader.alignment = .centerY
+        appHeader.spacing = 10
+        appHeader.translatesAutoresizingMaskIntoConstraints = false
+
+        let iconView = NSImageView()
+        iconView.image = NSApp.applicationIconImage
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            iconView.widthAnchor.constraint(equalToConstant: 32),
+            iconView.heightAnchor.constraint(equalToConstant: 32),
+        ])
+
+        let titleCol = NSStackView()
+        titleCol.orientation = .vertical
+        titleCol.alignment = .leading
+        titleCol.spacing = 1
+        let appTitle = NSTextField(labelWithString: "Clipdeck")
+        appTitle.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
+        appTitle.textColor = NordTheme.primaryText
+        let appSubtitle = NSTextField(labelWithString: "Settings")
+        appSubtitle.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+        appSubtitle.textColor = NordTheme.secondaryText
+        titleCol.addArrangedSubview(appTitle)
+        titleCol.addArrangedSubview(appSubtitle)
+        appHeader.addArrangedSubview(iconView)
+        appHeader.addArrangedSubview(titleCol)
+
+        let sidebarStack = NSStackView()
+        sidebarStack.orientation = .vertical
+        sidebarStack.alignment = .leading
+        sidebarStack.spacing = 3
+        sidebarStack.translatesAutoresizingMaskIntoConstraints = false
+
+        sidebarGlass.addSubview(appHeader)
+        sidebarGlass.addSubview(sidebarStack)
+
+        let divider = NSView()
+        divider.wantsLayer = true
+        divider.layer?.backgroundColor = NordTheme.hairline.cgColor
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(divider)
+
+        // Right solid HIG content pane
+        let detailContainer = NSView()
+        detailContainer.wantsLayer = true
+        detailContainer.layer?.backgroundColor = SettingsStyle.windowBackground.cgColor
+        detailContainer.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(detailContainer)
+
+        paneTitleLabel.font = NSFont.systemFont(ofSize: 20, weight: .bold)
+        paneTitleLabel.textColor = NordTheme.primaryText
+        paneTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 16
-        stack.edgeInsets = NSEdgeInsets(top: 40, left: SettingsStyle.windowInset, bottom: 16, right: SettingsStyle.windowInset)
+        stack.edgeInsets = NSEdgeInsets(top: 28, left: 24, bottom: 24, right: 24)
         stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(paneTitleLabel)
+
         let settingsScroll = NSScrollView()
         settingsScroll.drawsBackground = false
         settingsScroll.hasVerticalScroller = true
-        settingsScroll.autohidesScrollers = false
-        settingsScroll.scrollerStyle = .legacy
-        settingsScroll.verticalScroller = SettingsScroller()
+        settingsScroll.autohidesScrollers = true
+        settingsScroll.scrollerStyle = .overlay
         settingsScroll.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(settingsScroll); settingsScroll.documentView = stack
+        detailContainer.addSubview(settingsScroll)
+        settingsScroll.documentView = stack
+
         NSLayoutConstraint.activate([
-            settingsScroll.topAnchor.constraint(equalTo: content.topAnchor), settingsScroll.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            settingsScroll.leadingAnchor.constraint(equalTo: content.leadingAnchor), settingsScroll.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            stack.widthAnchor.constraint(equalTo: settingsScroll.contentView.widthAnchor)
+            sidebarGlass.topAnchor.constraint(equalTo: content.topAnchor),
+            sidebarGlass.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            sidebarGlass.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            sidebarGlass.widthAnchor.constraint(equalToConstant: 212),
+
+            appHeader.topAnchor.constraint(equalTo: sidebarGlass.topAnchor, constant: 44),
+            appHeader.leadingAnchor.constraint(equalTo: sidebarGlass.leadingAnchor, constant: 16),
+            appHeader.trailingAnchor.constraint(lessThanOrEqualTo: sidebarGlass.trailingAnchor, constant: -16),
+
+            sidebarStack.topAnchor.constraint(equalTo: appHeader.bottomAnchor, constant: 16),
+            sidebarStack.leadingAnchor.constraint(equalTo: sidebarGlass.leadingAnchor, constant: 10),
+            sidebarStack.trailingAnchor.constraint(equalTo: sidebarGlass.trailingAnchor, constant: -10),
+
+            divider.topAnchor.constraint(equalTo: content.topAnchor),
+            divider.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            divider.leadingAnchor.constraint(equalTo: sidebarGlass.trailingAnchor),
+            divider.widthAnchor.constraint(equalToConstant: 1),
+
+            detailContainer.topAnchor.constraint(equalTo: content.topAnchor),
+            detailContainer.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            detailContainer.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
+            detailContainer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+
+            settingsScroll.topAnchor.constraint(equalTo: detailContainer.topAnchor),
+            settingsScroll.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor),
+            settingsScroll.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
+            settingsScroll.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
+            stack.widthAnchor.constraint(equalTo: settingsScroll.contentView.widthAnchor),
         ])
         self.stack = stack
 
+        let sectionMeta: [String: (id: String, symbol: String, color: NSColor)] = [
+            "General": ("general", "gearshape.fill", NSColor.systemBlue),
+            "Screenshots & OCR": ("screenshots", "camera.viewfinder", NSColor.systemTeal),
+            "Translation": ("translation", "character.bubble.fill", NSColor.systemPurple),
+            "Accessibility": ("accessibility", "accessibility", NSColor.systemGreen),
+            "Privacy": ("privacy", "hand.raised.fill", NSColor.systemOrange),
+            "Backup & Migration": ("backup", "externaldrive.fill.badge.timemachine", NSColor.systemIndigo),
+            "Local MCP Server": ("mcp", "terminal.fill", NSColor.systemGray),
+        ]
+
         func addSection(_ section: SettingsSectionView) {
             stack.addArrangedSubview(section)
-            section.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -SettingsStyle.windowInset * 2).isActive = true
+            section.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -48).isActive = true
+            let title = (section.subviews.first as? NSTextField)?.stringValue ?? "Section"
+            let meta = sectionMeta[title] ?? (title.lowercased(), "slider.horizontal.3", NSColor.systemBlue)
+            sidebarEntries.append(SidebarEntry(id: meta.id, title: title, symbol: meta.symbol, color: meta.color, section: section))
+            let row = SettingsSidebarRowView(id: meta.id, title: title, symbolName: meta.symbol, badgeColor: meta.color) { [weak self] id in
+                self?.selectSection(id)
+            }
+            sidebarRows.append(row)
+            sidebarStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: sidebarStack.widthAnchor).isActive = true
         }
 
         // General
@@ -300,6 +423,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         mcp.add(SettingsForm.helper("Add this to the MCP settings of Claude Code or Codex.").row)
         mcp.add(SettingsForm.row(nil, [Self.glassButton("Copy MCP Config", target: self, action: #selector(copyMCPConfig))]))
         addSection(mcp)
+        selectSection("general")
         scrollToTop()
     }
 
@@ -308,23 +432,34 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         scrollToTop()
     }
 
+    public func selectSection(_ id: String) {
+        let normalized: String
+        switch id.lowercased() {
+        case "bottom", "mcp": normalized = "mcp"
+        case "shots", "ocr", "screenshots": normalized = "screenshots"
+        case "access", "accessibility": normalized = "accessibility"
+        case "translation", "translate": normalized = "translation"
+        case "privacy": normalized = "privacy"
+        case "backup": normalized = "backup"
+        default: normalized = "general"
+        }
+        activeSectionID = normalized
+        for entry in sidebarEntries {
+            let active = entry.id == normalized
+            entry.section.isHidden = !active
+            if active {
+                paneTitleLabel.stringValue = entry.title
+            }
+        }
+        for row in sidebarRows {
+            row.isSelected = (row.sectionID == normalized)
+        }
+        scrollToTop()
+    }
+
 #if DEBUG
     public func scrollToSection(_ name: String) {
-        guard let stack, let scroll = stack.enclosingScrollView else { return }
-        window?.contentView?.layoutSubtreeIfNeeded()
-        if name == "mcp" || name == "bottom" {
-            let y: CGFloat = stack.isFlipped ? max(0, stack.frame.height - scroll.contentView.bounds.height) : 0
-            scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
-            scroll.reflectScrolledClipView(scroll.contentView)
-        } else if name == "privacy" {
-            let frac: CGFloat = 0.62
-            let maxY = max(0, stack.frame.height - scroll.contentView.bounds.height)
-            let y: CGFloat = stack.isFlipped ? maxY * frac : maxY * (1 - frac)
-            scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
-            scroll.reflectScrolledClipView(scroll.contentView)
-        } else {
-            scrollToTop()
-        }
+        selectSection(name)
     }
 
 #endif

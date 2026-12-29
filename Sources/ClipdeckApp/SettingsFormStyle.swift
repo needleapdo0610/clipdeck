@@ -9,37 +9,17 @@ enum SettingsStyle {
         }
     }
 
-    static let windowBackground = dynamic(
-        dark: NSColor(calibratedRed: 0.063, green: 0.078, blue: 0.106, alpha: 1),
-        light: NSColor(calibratedRed: 0.925, green: 0.933, blue: 0.945, alpha: 1))
-    static let sectionSurface = dynamic(
-        dark: NSColor(calibratedWhite: 1, alpha: 0.05),
-        light: NSColor(calibratedWhite: 1, alpha: 1))
-    static let sectionBorder = dynamic(
-        dark: NSColor(calibratedWhite: 1, alpha: 0.08),
-        light: NSColor(calibratedWhite: 0, alpha: 0.08))
-    static let fieldSurface = dynamic(
-        dark: NSColor(calibratedWhite: 0, alpha: 0.22),
-        light: NSColor(calibratedRed: 0.953, green: 0.957, blue: 0.965, alpha: 1))
-    static let fieldBorder = dynamic(
-        dark: NSColor(calibratedWhite: 1, alpha: 0.12),
-        light: NSColor(calibratedWhite: 0, alpha: 0.12))
-    static let primaryText = dynamic(
-        dark: NSColor(calibratedWhite: 0.95, alpha: 1),
-        light: NSColor(calibratedWhite: 0.10, alpha: 1))
+    static let windowBackground = NordTheme.solidFallbackWindow
+    static let sectionSurface = NordTheme.cardIdle
+    static let sectionBorder = NordTheme.cardBorderIdle
+    static let fieldSurface = NordTheme.codeWellFill
+    static let fieldBorder = NordTheme.pillContainerBorder
+    static let primaryText = NordTheme.primaryText
     /// Secondary grey chosen for at least 4.5:1 against both surfaces in each appearance.
-    static let secondaryText = dynamic(
-        dark: NSColor(calibratedWhite: 1, alpha: 0.66),
-        light: NSColor(calibratedWhite: 0, alpha: 0.62))
-    static let success = dynamic(
-        dark: NSColor(calibratedRed: 0.64, green: 0.75, blue: 0.55, alpha: 1),
-        light: NSColor(calibratedRed: 0.20, green: 0.42, blue: 0.13, alpha: 1))
-    static let warning = dynamic(
-        dark: NSColor(calibratedRed: 0.92, green: 0.80, blue: 0.55, alpha: 1),
-        light: NSColor(calibratedRed: 0.52, green: 0.36, blue: 0.02, alpha: 1))
-    static let accent = dynamic(
-        dark: NSColor(calibratedRed: 0.53, green: 0.75, blue: 0.82, alpha: 1),
-        light: NSColor(calibratedRed: 0.10, green: 0.40, blue: 0.52, alpha: 1))
+    static let secondaryText = NordTheme.secondaryText
+    static let success = NordTheme.sage
+    static let warning = NordTheme.terracotta
+    static let accent = NordTheme.appleBlue
 
     // Type scale: three sizes.
     static let titleFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
@@ -53,7 +33,7 @@ enum SettingsStyle {
     static let controlWidth: CGFloat = 280
     static let helperMaxWidth: CGFloat = 420
     static let rowHeight: CGFloat = 44
-    static let sectionRadius: CGFloat = 16
+    static let sectionRadius: CGFloat = 14
     static let sectionPadding: CGFloat = 16
     static let innerRadius: CGFloat = sectionRadius - 8
     static let windowInset: CGFloat = 16
@@ -92,12 +72,29 @@ final class SettingsSectionView: NSView {
     required init?(coder: NSCoder) { nil }
 
     override var wantsUpdateLayer: Bool { true }
+    private let specularLine = CALayer()
+
+    override func layout() {
+        super.layout()
+        if specularLine.superlayer == nil {
+            layer?.addSublayer(specularLine)
+        }
+        specularLine.frame = CGRect(x: 12, y: bounds.height - 1, width: max(0, bounds.width - 24), height: 1)
+    }
+
     override func updateLayer() {
-        layer?.cornerRadius = SettingsStyle.sectionRadius
-        layer?.cornerCurve = .continuous
-        layer?.backgroundColor = SettingsStyle.sectionSurface.cgColor
-        layer?.borderWidth = 1
-        layer?.borderColor = SettingsStyle.sectionBorder.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.cornerRadius = SettingsStyle.sectionRadius
+            layer?.cornerCurve = .continuous
+            layer?.backgroundColor = SettingsStyle.sectionSurface.cgColor
+            layer?.borderWidth = 1
+            layer?.borderColor = SettingsStyle.sectionBorder.cgColor
+            layer?.shadowColor = NordTheme.shadowTint.cgColor
+            layer?.shadowOpacity = 1
+            layer?.shadowRadius = 8
+            layer?.shadowOffset = CGSize(width: 0, height: -2)
+            specularLine.backgroundColor = NordTheme.specularTop.cgColor
+        }
     }
 
     func add(_ view: NSView) {
@@ -301,5 +298,118 @@ final class SettingsGlassButton: NSView {
     override func layout() {
         super.layout()
         solid.layer?.cornerRadius = bounds.height / 2
+    }
+}
+
+
+/// Native macOS 27 Liquid Glass sidebar tab row matching Ledge Settings.
+final class SettingsSidebarRowView: NSView {
+    let sectionID: String
+    private let iconBadge = NSView()
+    private let iconView = NSImageView()
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let badgeColor: NSColor
+    private let onSelect: (String) -> Void
+    private var isHovered = false
+    private var trackingArea: NSTrackingArea?
+
+    var isSelected: Bool = false {
+        didSet { updateAppearance() }
+    }
+
+    init(id: String, title: String, symbolName: String, badgeColor: NSColor, onSelect: @escaping (String) -> Void) {
+        self.sectionID = id
+        self.badgeColor = badgeColor
+        self.onSelect = onSelect
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        layer?.cornerCurve = .continuous
+
+        iconBadge.translatesAutoresizingMaskIntoConstraints = false
+        iconBadge.wantsLayer = true
+        iconBadge.layer?.cornerRadius = 6
+        iconBadge.layer?.cornerCurve = .continuous
+        iconBadge.layer?.backgroundColor = badgeColor.cgColor
+
+        let cfg = NSImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold)
+        iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)?.withSymbolConfiguration(cfg)
+        iconView.contentTintColor = .white
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconBadge.addSubview(iconView)
+
+        titleLabel.stringValue = title
+        titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        titleLabel.textColor = NordTheme.primaryText
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(iconBadge)
+        addSubview(titleLabel)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 34),
+            iconBadge.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            iconBadge.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconBadge.widthAnchor.constraint(equalToConstant: 22),
+            iconBadge.heightAnchor.constraint(equalToConstant: 22),
+            iconView.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
+            titleLabel.leadingAnchor.constraint(equalTo: iconBadge.trailingAnchor, constant: 10),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        updateAppearance()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingArea { removeTrackingArea(existing) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateAppearance()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        if bounds.contains(pt) {
+            onSelect(sectionID)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    private func updateAppearance() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            iconBadge.layer?.backgroundColor = badgeColor.cgColor
+            if isSelected {
+                layer?.backgroundColor = NordTheme.appleBlue.withAlphaComponent(0.18).cgColor
+                titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+                titleLabel.textColor = NordTheme.appleBlue
+            } else if isHovered {
+                layer?.backgroundColor = NordTheme.pillHoverFill.cgColor
+                titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+                titleLabel.textColor = NordTheme.primaryText
+            } else {
+                layer?.backgroundColor = NSColor.clear.cgColor
+                titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+                titleLabel.textColor = NordTheme.primaryText
+            }
+        }
     }
 }
