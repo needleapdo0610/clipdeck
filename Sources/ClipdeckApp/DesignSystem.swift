@@ -223,6 +223,9 @@ public final class GlassSurfaceView: NSView {
             let glass = NSGlassEffectView()
             glass.style = .regular
             glass.cornerRadius = cornerRadius
+            if #available(macOS 27.0, *) {
+                glass.effectIsInteractive = true
+            }
             glass.contentView = contentContainer
             glass.translatesAutoresizingMaskIntoConstraints = false
             addSubview(glass)
@@ -300,9 +303,10 @@ public final class GlassSurfaceView: NSView {
             solidFallback.layer?.backgroundColor = NordTheme.solidFallbackWindow.cgColor
             solidFallback.isHidden = !reduce
             if #available(macOS 26.0, *), let glass = glassViewRef as? NSGlassEffectView {
-                glass.tintColor = reduce ? NordTheme.solidFallbackWindow : tint
+                glass.isHidden = reduce
+                glass.tintColor = nil
             }
-            contentContainer.layer?.backgroundColor = (reduce ? NordTheme.solidFallbackWindow : scrim).cgColor
+            contentContainer.layer?.backgroundColor = (reduce ? NordTheme.solidFallbackWindow : NSColor.clear).cgColor
         }
     }
 }
