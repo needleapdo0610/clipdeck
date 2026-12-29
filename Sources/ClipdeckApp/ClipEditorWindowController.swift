@@ -70,7 +70,9 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate, NS
 
     required init?(coder: NSCoder) { nil }
 
+#if DEBUG
     func triggerAuditProofread() { runAI(.proofread) }
+#endif
 
     func present() {
         showWindow(nil)

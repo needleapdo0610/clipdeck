@@ -308,6 +308,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         scrollToTop()
     }
 
+#if DEBUG
     public func scrollToSection(_ name: String) {
         guard let stack, let scroll = stack.enclosingScrollView else { return }
         window?.contentView?.layoutSubtreeIfNeeded()
@@ -325,6 +326,8 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
             scrollToTop()
         }
     }
+
+#endif
 
     private func scrollToTop() {
         guard let stack, let scroll = stack.enclosingScrollView else { return }

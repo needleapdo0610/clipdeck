@@ -528,6 +528,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.showOnboarding()
         }
         
+        #if DEBUG
         center.addObserver(forName: Notification.Name("io.clipdeck.audit.closeAll"), object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
             self.drawer?.auditCloseAll()
@@ -600,6 +601,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 win.close()
             }
         }
+
+        #endif
 
         center.addObserver(forName: Notification.Name("io.clipdeck.openSettings"), object: nil, queue: .main) { [weak self] _ in
             self?.openSettings()

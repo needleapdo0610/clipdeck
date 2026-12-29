@@ -86,7 +86,10 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     private var suggestionsActive = false
     private var activeWindowContext: ActiveWindowContext?
     private var suggestionsBtn: CircularGlassButton?
+#if DEBUG
     private var auditWindowRef: NSWindowController?
+    private var auditSuppressRecentSearch = false
+#endif
     private var filterBarHeight: NSLayoutConstraint?
     /// Search filters picked from suggestions; they combine with the type tab and the search text.
     private var filterKinds: Set<ClipKind> = []
@@ -569,7 +572,12 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         state.close()
         labelsEditor.dismiss()
         hideSuggestions()
+#if DEBUG
+        if !auditSuppressRecentSearch { rememberRecentSearch(state.searchQuery) }
+        auditSuppressRecentSearch = false
+#else
         rememberRecentSearch(state.searchQuery)
+#endif
         expandedLimit = nil
         lockedSession.markDrawerLeft()
 
@@ -914,6 +922,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         reloadData(rebuildingPinboards: false)
     }
 
+#if DEBUG
     public func auditCloseAll() {
         previewController.dismiss()
         transformController.dismiss()
@@ -939,6 +948,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     }
 
     public func auditApplyCombinedFilter(kind: ClipKind, query: String) {
+        auditSuppressRecentSearch = true
         filterKinds = [kind]
         state.searchQuery = query
         searchField.stringValue = query
@@ -994,6 +1004,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             wp.window?.makeKeyAndOrderFront(nil)
         }
     }
+
+#endif
 
     public func setSearchQuery(_ query: String) {
         state.searchQuery = query
