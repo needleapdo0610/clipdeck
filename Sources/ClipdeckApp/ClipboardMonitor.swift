@@ -129,7 +129,9 @@ public final class ClipboardMonitor: @unchecked Sendable {
         if PrivacyFilter.shouldIgnore(
             pasteboardTypes: types,
             sourceBundleID: sourceBundle,
-            ignoredBundleIDs: settings.ignoredBundleIDs
+            ignoredBundleIDs: settings.ignoredBundleIDs,
+            ignoreConfidential: settings.ignoreConfidentialContent,
+            ignoreTransient: settings.ignoreTransientContent
         ) {
             return
         }

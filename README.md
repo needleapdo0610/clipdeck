@@ -38,6 +38,8 @@ In Settings, enable or disable the four screenshot shortcuts and click a shortcu
 
 - **Quick Preview & Sharing**: Quick Look for PDFs/files, AVKit audio/video playback, missing-file fallback, opt-in link metadata previews, non-persistent in-app web preview, Rename/Pin/System Share actions, and Continuity Camera scan import.
 
+- **Privacy Controls**: Timed pause (5m/15m/1h/indefinite with wake-aware auto-resume), separate confidential & transient content toggles, app picker + Apple Passwords default exclusion with bundle-ID validation, and Hide During Screen Sharing.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |

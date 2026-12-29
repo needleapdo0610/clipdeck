@@ -12,6 +12,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var monitor: ClipboardMonitor!
     private var drawer: DrawerPanelController!
     private var pasteQueueController: PasteQueuePanelController!
+    private let timedPause = TimedPauseController()
+    private var pauseCheckTimer: Timer?
     private var settingsController: SettingsWindowController?
     private var settings = ClipdeckSettings.load()
     private var captureManager: ScreenshotCaptureManager!
@@ -83,6 +85,22 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, self.drawer.isVisible else { return }
             self.drawer.reloadData()
         }
+        timedPause.onStateChanged = { [weak self] paused in
+            guard let self else { return }
+            self.monitor.isPaused = paused
+            self.updateStatusIconForPause(paused)
+        }
+        pauseCheckTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            self?.timedPause.checkExpiration()
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.timedPause.checkExpiration()
+        }
+        NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
+            guard let self, let win = note.object as? NSWindow else { return }
+            win.sharingType = self.settings.hideDuringScreenSharing ? .none : .readOnly
+        }
+        applyScreenSharingPrivacy()
         monitor.start()
         pruneHistory()
         pruneTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
@@ -139,8 +157,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if MenuBarClickRouter.shouldShowMenu(isRightClick: event?.type == .rightMouseUp, controlPressed: event?.modifierFlags.contains(.control) == true) {
             let menu = NSMenu()
             menu.addItem(withTitle: menuTitle("Toggle Clipdeck", shortcut: settings.drawerShortcut), action: #selector(toggleDrawer), keyEquivalent: "")
-            let pauseTitle = monitor.isPaused ? "Resume Capture" : "Pause Capture"
-            menu.addItem(withTitle: pauseTitle, action: #selector(togglePause), keyEquivalent: "")
+            if monitor.isPaused {
+                menu.addItem(withTitle: "Resume Capture", action: #selector(resumeCapture), keyEquivalent: "")
+            } else {
+                let pauseRoot = NSMenuItem(title: "Pause Capture", action: nil, keyEquivalent: "")
+                let pauseSub = NSMenu()
+                pauseSub.addItem(withTitle: "5 Minutes", action: #selector(pauseFor5Min), keyEquivalent: "")
+                pauseSub.addItem(withTitle: "15 Minutes", action: #selector(pauseFor15Min), keyEquivalent: "")
+                pauseSub.addItem(withTitle: "1 Hour", action: #selector(pauseFor1Hour), keyEquivalent: "")
+                pauseSub.addItem(.separator())
+                pauseSub.addItem(withTitle: "Until Resumed", action: #selector(pauseIndefinitely), keyEquivalent: "")
+                pauseRoot.submenu = pauseSub
+                menu.addItem(pauseRoot)
+            }
+            menu.addItem(withTitle: menuTitle("Start Paste Queue", shortcut: settings.pasteQueueShortcut), action: #selector(togglePasteQueue), keyEquivalent: "")
             menu.addItem(.separator())
             menu.addItem(withTitle: menuTitle("Capture Region", shortcut: settings.screenshot.regionCapture), action: #selector(captureRegion), keyEquivalent: "")
             menu.addItem(withTitle: menuTitle("Capture Window", shortcut: settings.screenshot.windowCapture), action: #selector(captureWindow), keyEquivalent: "")
@@ -164,7 +194,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleDrawer() { drawer.toggle() }
 
     @objc private func togglePause() {
-        monitor.isPaused.toggle()
+        if monitor.isPaused { timedPause.resume() } else { timedPause.pause(for: .indefinite) }
+    }
+
+    @objc private func togglePasteQueue() {
+        if pasteQueueController.isVisible { pasteQueueController.stopAndHide() } else { pasteQueueController.startAndShow() }
     }
 
     @objc private func openSettings() {
@@ -364,6 +398,26 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { guard let self else { return }; if let text, !text.isEmpty { try? self.store.updateOCRText(clipID: item.id, text: text); self.copyOCR(text) } else { FloatingToast.show("No text detected") } }
         }
     }
+
+    private func applyScreenSharingPrivacy() {
+        let hidden = settings.hideDuringScreenSharing
+        for window in NSApp.windows {
+            window.sharingType = hidden ? .none : .readOnly
+        }
+        pasteQueueController?.setSharingHidden(hidden)
+    }
+
+    private func updateStatusIconForPause(_ paused: Bool) {
+        guard let button = statusItem?.button else { return }
+        button.appearsDisabled = paused
+        button.toolTip = paused ? "Clipdeck (Paused)" : "Clipdeck"
+    }
+
+    @objc private func pauseFor5Min() { timedPause.pause(for: .minutes5); FloatingToast.show("Paused clipboard for 5 minutes") }
+    @objc private func pauseFor15Min() { timedPause.pause(for: .minutes15); FloatingToast.show("Paused clipboard for 15 minutes") }
+    @objc private func pauseFor1Hour() { timedPause.pause(for: .hour1); FloatingToast.show("Paused clipboard for 1 hour") }
+    @objc private func pauseIndefinitely() { timedPause.pause(for: .indefinite); FloatingToast.show("Paused clipboard until resumed") }
+    @objc private func resumeCapture() { timedPause.resume(); FloatingToast.show("Clipboard capture resumed") }
 
     private func registerDistributedCommands() {
         let center = DistributedNotificationCenter.default()

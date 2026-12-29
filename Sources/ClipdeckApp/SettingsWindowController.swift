@@ -14,6 +14,10 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     private var limitRow: NSView?
     private let limitPopup = NSPopUpButton()
     private let maskToggle = NSButton(checkboxWithTitle: "Mask API keys & Bearer tokens in card previews", target: nil, action: nil)
+    private let confidentialToggle = NSButton(checkboxWithTitle: "Ignore confidential content (passwords, 1Password)", target: nil, action: nil)
+    private let transientToggle = NSButton(checkboxWithTitle: "Ignore transient & auto-generated content", target: nil, action: nil)
+    private let screenShareToggle = NSButton(checkboxWithTitle: "Hide Clipdeck windows during screen sharing", target: nil, action: nil)
+    private let invalidBundleLabel = NSTextField(labelWithString: "")
     private let plainToggle = NSButton(checkboxWithTitle: "Paste as plain text by default", target: nil, action: nil)
     private let loginToggle = NSButton(checkboxWithTitle: "Launch Clipdeck at login", target: nil, action: nil)
     private let cycleToggle = NSButton(checkboxWithTitle: "Repeat opening shortcut to cycle pinboards", target: nil, action: nil)
@@ -202,7 +206,26 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
 
         // Privacy
         let privacy = SettingsSectionView(title: "Privacy")
-        privacy.add(SettingsForm.row("Ignored apps:", []))
+        for toggle in [confidentialToggle, transientToggle, screenShareToggle] {
+            toggle.target = self
+            toggle.action = #selector(saveChanges)
+            toggle.font = SettingsStyle.bodyFont
+        }
+        confidentialToggle.state = settings.ignoreConfidentialContent ? .on : .off
+        transientToggle.state = settings.ignoreTransientContent ? .on : .off
+        screenShareToggle.state = settings.hideDuringScreenSharing ? .on : .off
+        privacy.add(SettingsForm.row("Capture:", [confidentialToggle]))
+        privacy.add(SettingsForm.row("", [transientToggle]))
+        privacy.add(SettingsForm.row("Screen sharing:", [screenShareToggle]))
+        let ssNote = NSTextField(wrappingLabelWithString: "Hides Clipdeck windows from most screen-sharing and recording apps; hardware or legacy capture APIs may still show overlays."); ssNote.font = NSFont.systemFont(ofSize: 11); ssNote.textColor = SettingsStyle.secondaryText; privacy.add(SettingsForm.row("", [ssNote]))
+        let pickAppBtn = NSButton(title: "Add App…", target: self, action: #selector(pickIgnoredApp))
+        pickAppBtn.bezelStyle = NSButton.BezelStyle.rounded
+        pickAppBtn.controlSize = NSControl.ControlSize.small
+        privacy.add(SettingsForm.row("Ignored apps:", [pickAppBtn]))
+        invalidBundleLabel.font = NSFont.systemFont(ofSize: 11)
+        invalidBundleLabel.textColor = .systemOrange
+        invalidBundleLabel.isHidden = true
+        privacy.add(invalidBundleLabel)
         configureTextBox(privacyBox, scroll: true)
         ignoredAppsField.font = SettingsStyle.monoFont
         ignoredAppsField.textColor = SettingsStyle.primaryText
@@ -327,6 +350,9 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         limitRow?.isHidden = settings.retentionPolicy != .countLimit
         settings.pasteDestination = PasteDestination.allCases[max(0, destinationPopup.indexOfSelectedItem)]
         settings.maskSecretsInPreview = (maskToggle.state == .on)
+        settings.ignoreConfidentialContent = (confidentialToggle.state == .on)
+        settings.ignoreTransientContent = (transientToggle.state == .on)
+        settings.hideDuringScreenSharing = (screenShareToggle.state == .on)
         settings.pastePlainTextByDefault = (plainToggle.state == .on)
         settings.launchAtLogin = (loginToggle.state == .on)
         settings.cyclePinboardsOnRepeatShortcut = (cycleToggle.state == .on)
@@ -338,10 +364,15 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         }
         for (index, action) in CaptureShortcutAction.allCases.enumerated() { recorders[index].shortcut = settings.screenshot[action] }
         settings.screenshot.filenameTemplate = templateField.stringValue
-        settings.ignoredBundleIDs = ignoredAppsField.string
-            .split(separator: "\n")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        let parsedBundles = BundleIDValidator.parse(ignoredAppsField.string)
+        if parsedBundles.invalid.isEmpty {
+            invalidBundleLabel.isHidden = true
+            settings.ignoredBundleIDs = parsedBundles.valid
+        } else {
+            invalidBundleLabel.stringValue = "Invalid bundle IDs kept out of saved list: \(parsedBundles.invalid.joined(separator: ", "))"
+            invalidBundleLabel.isHidden = false
+            if !parsedBundles.valid.isEmpty { settings.ignoredBundleIDs = parsedBundles.valid }
+        }
 
         guard commit(previous: previous) else { return }
         if settings.launchAtLogin != previous.launchAtLogin {
@@ -367,6 +398,18 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
 
     @objc private func exportBackup() { onExportBackup?() }
     @objc private func importBackup() { onImportBackup?() }
+
+    @objc private func pickIgnoredApp() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        guard panel.runModal() == .OK, let url = panel.url, let bundleID = Bundle(url: url)?.bundleIdentifier else { return }
+        var lines = BundleIDValidator.parse(ignoredAppsField.string).valid
+        if !lines.contains(bundleID) { lines.append(bundleID) }
+        ignoredAppsField.string = lines.joined(separator: "\n")
+        saveChanges()
+    }
 
     /// Saves settings; on failure restores `previous`, resets the controls and reports the error.
     @discardableResult
