@@ -42,6 +42,8 @@ In Settings, enable or disable the four screenshot shortcuts and click a shortcu
 
 - **Locked Pinboards**: Lock pinboards behind Touch ID / password fallback with CryptoKit AES-GCM encryption, Keychain key storage, central exclusion from history/search/MCP, Copy vs Move confirmation, and 3-minute idle + sleep/screen-lock auto-lock.
 
+- **Resizable Drawer & Setup**: Top-edge drag handle with persisted display-clamped height and compact threshold, plus first-run setup & macOS-version-aware permission guidance.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |

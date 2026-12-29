@@ -28,6 +28,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     public var onEditImage: ((ClipItem) -> Void)?
     public var onOCRImage: ((ClipItem) -> Void)?
     public var onAddToPasteQueue: (([ClipItem]) -> Void)?
+    public var onResizeHeight: ((Double) -> Void)?
     private let store: DatabaseStore
     private let monitor: ClipboardMonitor
     private let settingsProvider: () -> ClipdeckSettings
@@ -384,6 +385,26 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         let barTrailing = filterBar.trailingAnchor.constraint(lessThanOrEqualTo: filterBarContainer.trailingAnchor)
         barTrailing.priority = .defaultHigh
 
+        let resizeHandle = DrawerResizeHandleView()
+        resizeHandle.translatesAutoresizingMaskIntoConstraints = false
+        resizeHandle.onDragDelta = { [weak self] dy in
+            guard let self else { return }
+            let screen = self.panel.screen ?? NSScreen.main
+            let visibleH = screen?.visibleFrame.height ?? 900
+            let filterH = self.filterBarHeight?.constant ?? 0
+            let nextBase = DrawerLayoutMetrics.clampedHeight((self.panel.frame.height - filterH) + dy, visibleDisplayHeight: visibleH)
+            var f = self.panel.frame
+            f.size.height = nextBase + filterH
+            self.panel.setFrame(f, display: true)
+            self.onResizeHeight?(Double(nextBase))
+        }
+        root.addSubview(resizeHandle)
+        NSLayoutConstraint.activate([
+            resizeHandle.topAnchor.constraint(equalTo: root.topAnchor),
+            resizeHandle.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 60),
+            resizeHandle.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -60),
+            resizeHandle.heightAnchor.constraint(equalToConstant: 8)
+        ])
         root.addSubview(topBar)
         root.addSubview(filterBarContainer)
         root.addSubview(topDivider)
@@ -586,7 +607,9 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         guard let visible = screen?.visibleFrame else { return }
 
         let width = min(visible.width - 28, 1520)
-        let height = Self.baseHeight + (filterBarHeight?.constant ?? 0)
+        let requested = CGFloat(settingsProvider().drawerHeight ?? Double(Self.baseHeight))
+        let baseH = DrawerLayoutMetrics.clampedHeight(requested, visibleDisplayHeight: visible.height)
+        let height = baseH + (filterBarHeight?.constant ?? 0)
         let x = visible.midX - width / 2
         let y = visible.minY + 14
         panel.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
@@ -2430,4 +2453,18 @@ private final class FilterChipView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     @objc private func handleRemove() { onRemove() }
+}
+
+
+private final class DrawerResizeHandleView: NSView {
+    var onDragDelta: ((CGFloat) -> Void)?
+    private var lastY: CGFloat = 0
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeUpDown) }
+    override func mouseDown(with event: NSEvent) { lastY = NSEvent.mouseLocation.y }
+    override func mouseDragged(with event: NSEvent) {
+        let y = NSEvent.mouseLocation.y
+        let dy = y - lastY
+        lastY = y
+        onDragDelta?(dy)
+    }
 }

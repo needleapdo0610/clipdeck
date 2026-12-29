@@ -12,6 +12,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var monitor: ClipboardMonitor!
     private var drawer: DrawerPanelController!
     private var pasteQueueController: PasteQueuePanelController!
+    private var onboardingController: OnboardingWindowController?
     private let timedPause = TimedPauseController()
     private var pauseCheckTimer: Timer?
     private var settingsController: SettingsWindowController?
@@ -68,6 +69,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         pasteQueueController.onPasteAll = { [weak self] items, plain in
             self?.drawer.pasteBulkFromQueue(items, plainText: plain)
+        }
+        drawer.onResizeHeight = { [weak self] height in
+            guard let self else { return }
+            self.settings.drawerHeight = height
+            self.settings.save()
         }
         drawer.onAddToPasteQueue = { [weak self] items in
             self?.pasteQueueController.enqueueFromDrawerAndShow(items)
@@ -205,6 +211,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func togglePasteQueue() {
         if pasteQueueController.isVisible { pasteQueueController.stopAndHide() } else { pasteQueueController.startAndShow() }
+    }
+
+    @objc private func showOnboarding() {
+        if onboardingController == nil {
+            onboardingController = OnboardingWindowController(currentShortcut: settings.drawerShortcut, currentRetention: settings.retentionPolicy) { [weak self] shortcut, retention in
+                guard let self else { return }
+                self.settings.drawerShortcut = shortcut
+                self.settings.retentionPolicy = retention
+                self.settings.save()
+                _ = HotkeyManager.shared.updateDrawerHotkey(shortcut)
+            }
+        }
+        onboardingController?.refreshPermissions()
+        onboardingController?.showWindow(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     @objc private func openSettings() {
@@ -451,6 +472,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         center.addObserver(forName: Notification.Name("io.clipdeck.togglePreview"), object: nil, queue: .main) { [weak self] _ in
             self?.drawer.togglePreviewForSelected()
+        }
+        center.addObserver(forName: Notification.Name("io.clipdeck.showOnboarding"), object: nil, queue: .main) { [weak self] _ in
+            self?.showOnboarding()
         }
         center.addObserver(forName: Notification.Name("io.clipdeck.openSettings"), object: nil, queue: .main) { [weak self] _ in
             self?.openSettings()
