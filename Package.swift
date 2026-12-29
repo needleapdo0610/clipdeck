@@ -54,6 +54,13 @@ let package = Package(
             ]
         ),
         .testTarget(
+            name: "ClipdeckAppTests",
+            dependencies: ["ClipdeckApp"],
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
+        .testTarget(
             name: "ClipdeckCoreTests",
             dependencies: ["ClipdeckCore"],
             swiftSettings: [
