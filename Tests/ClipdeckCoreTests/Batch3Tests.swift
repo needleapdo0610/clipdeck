@@ -273,7 +273,7 @@ struct ClipEditingTests {
         #expect(ShortcutDispatcher.action(keyCode: 45, command: true, shift: false, context: searching) == .createItem)
         #expect(ShortcutDispatcher.action(keyCode: 14, command: true, shift: false, context: idle) == .editItem)
         #expect(ShortcutDispatcher.action(keyCode: 14, command: true, shift: false, context: searching) == .editItem)
-        #expect(ShortcutDispatcher.action(keyCode: 45, command: true, shift: true, context: idle) == .none)
+        #expect(ShortcutDispatcher.action(keyCode: 45, command: true, shift: true, context: idle) == .createPinboard)
         #expect(ShortcutDispatcher.action(keyCode: 14, command: true, shift: true, context: idle) == .none)
         #expect(ShortcutDispatcher.action(keyCode: 45, command: false, shift: false, context: idle) == .none)
         #expect(ShortcutDispatcher.action(keyCode: 14, command: true, shift: false, option: true, context: idle) == .none)

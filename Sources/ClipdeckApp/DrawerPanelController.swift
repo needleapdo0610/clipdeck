@@ -551,6 +551,11 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         if let clipID, let index = clips.firstIndex(where: { $0.id == clipID }) {
             state.select(index: index)
         }
+        if !state.selectedClipIDs.isEmpty {
+            let listed = Set(clips.map(\.id))
+            state.selectedClipIDs.removeAll { !listed.contains($0) }
+            if !state.isMultiSelecting { state.clearMultiSelection() }
+        }
         countLabel.stringValue = "\(clips.count)"
         rebuildCards()
     }
@@ -596,8 +601,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         let allPill = CapsulePillButton(title: "ALL", mono: true, fontSize: 10.5)
         allPill.isSelected = (state.activePinboardID == nil)
         allPill.onClick = { [weak self] in
-            self?.state.activePinboardID = nil
-            self?.reloadData()
+            self?.showPinboard(nil)
         }
         pinboardStack.addArrangedSubview(allPill)
 
@@ -605,8 +609,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             let pill = CapsulePillButton(title: board.name.uppercased(), accentHex: board.colorHex, mono: true, fontSize: 10.5)
             pill.isSelected = (state.activePinboardID == board.id)
             pill.onClick = { [weak self] in
-                self?.state.activePinboardID = board.id
-                self?.reloadData()
+                self?.showPinboard(board.id)
             }
             pill.dropPinboardID = board.id
             pill.dropDelegate = self
@@ -628,6 +631,13 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             self.pinboardEditor.toggle(relativeTo: editBtn)
         }
         pinboardStack.addArrangedSubview(editBtn)
+    }
+
+    /// Switches tabs; nil shows All. A multi-selection does not carry over to another tab.
+    private func showPinboard(_ pinboardID: String?) {
+        state.activePinboardID = pinboardID
+        state.clearMultiSelection()
+        reloadData()
     }
 
     private var filterChips: [(kind: ClipKind?, gif: Bool, chip: CapsulePillButton)] = []
@@ -697,6 +707,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         allKind.onClick = { [weak self] in
             self?.gifFilterActive = false
             self?.state.activeKindFilter = nil
+            self?.state.clearMultiSelection()
             self?.updateFilterSelection()
             self?.reloadData(rebuildingPinboards: false)
         }
@@ -711,6 +722,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
                 guard let self else { return }
                 self.gifFilterActive = false
                 self.state.activeKindFilter = (self.state.activeKindFilter == kind) ? nil : kind
+                self.state.clearMultiSelection()
                 self.updateFilterSelection()
                 self.reloadData(rebuildingPinboards: false)
             }
@@ -723,6 +735,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
                     guard let self else { return }
                     self.gifFilterActive.toggle()
                     self.state.activeKindFilter = nil
+                    self.state.clearMultiSelection()
                     self.updateFilterSelection()
                     self.reloadData(rebuildingPinboards: false)
                 }
@@ -774,7 +787,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         let masked = settingsProvider().maskSecretsInPreview
         if let card = slot.card, card.item == item {
             if card.index != index { card.updateIndex(index) }
-            card.isSelected = index == state.selectedIndex
+            card.isSelected = isCardSelected(at: index)
             return card
         }
         let card: ClipCardView
@@ -788,10 +801,36 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             cardCache[item.id] = nil
             card = makeCard(item: item, index: index, maskSecrets: masked)
         }
-        card.isSelected = index == state.selectedIndex
+        card.isSelected = isCardSelected(at: index)
         slot.attach(card)
         card.setOnscreen(true)
         return card
+    }
+
+    private func isCardSelected(at index: Int) -> Bool {
+        guard state.isMultiSelecting else { return index == state.selectedIndex }
+        return index < clips.count && state.selectedClipIDs.contains(clips[index].id)
+    }
+
+    private func refreshSelectionHighlight() {
+        for (i, slot) in cardViews.enumerated() {
+            slot.card?.isSelected = isCardSelected(at: i)
+        }
+    }
+
+    /// The clips an action on `item` applies to: the multi-selection when the item is in it, else the item.
+    private func actionTargets(for item: ClipItem) -> [ClipItem] {
+        guard state.isMultiSelecting, state.selectedClipIDs.contains(item.id) else { return [item] }
+        return selectedClips()
+    }
+
+    /// The multi-selection in display order, or the selected card.
+    private func selectedClips() -> [ClipItem] {
+        if state.isMultiSelecting {
+            let chosen = Set(state.selectedClipIDs)
+            return clips.filter { chosen.contains($0.id) }
+        }
+        return state.selectedIndex < clips.count ? [clips[state.selectedIndex]] : []
     }
 
     private func park(_ slot: ClipCardSlotView) {
@@ -903,11 +942,38 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             self?.openItem(item, withApplicationAt: appURL)
         }
         card.onCopy = { [weak self, weak card] in
-            self?.copyItem(item)
-            card?.showCopied()
+            guard let self else { return }
+            if self.copyClips(self.actionTargets(for: item)) { card?.showCopied() }
         }
         card.onPaste = { [weak self] plain in
-            self?.pasteItem(item, plainText: plain)
+            guard let self else { return }
+            self.pasteClips(self.actionTargets(for: item), plainText: plain)
+        }
+        card.actionTargetsProvider = { [weak self] in
+            self?.actionTargets(for: item) ?? [item]
+        }
+        card.onToggleSelect = { [weak self, weak card] in
+            guard let self, let index = self.index(of: card) else { return }
+            self.state.toggleSelection(clipID: item.id, at: index, allIDs: self.clips.map(\.id))
+            self.focusSelectedCard()
+        }
+        card.onExtendSelect = { [weak self, weak card] in
+            guard let self, let index = self.index(of: card) else { return }
+            self.state.selectRange(to: index, allIDs: self.clips.map(\.id))
+            self.focusSelectedCard()
+        }
+        card.activePinboardProvider = { [weak self] in
+            self?.state.activePinboardID
+        }
+        card.onMoveInPinboard = { [weak self] delta in
+            guard let self, let index = self.clips.firstIndex(where: { $0.id == item.id }) else { return }
+            let neighbor = index + delta
+            guard neighbor >= 0, neighbor < self.clips.count else { return }
+            self.movePinnedClip(item.id, toPositionOf: self.clips[neighbor].id)
+        }
+        card.onMoveToPinboard = { [weak self] targetID in
+            guard let self else { return }
+            self.moveClips(self.actionTargets(for: item), toPinboard: targetID)
         }
         card.onPreview = { [weak self, weak card] in
             guard let self, let index = self.index(of: card) else { return }
@@ -920,7 +986,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             self.toggleTransformsForSelected()
         }
         card.onDelete = { [weak self] in
-            self?.deleteClip(id: item.id)
+            guard let self else { return }
+            self.deleteClips(ids: self.actionTargets(for: item).map(\.id))
         }
         card.showsAddTitleAffordance = true
         card.onEditLabels = { [weak self, weak card] in
@@ -944,12 +1011,16 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         }
         card.onTogglePinboard = { [weak self] boardID in
             guard let self else { return }
-            if item.pinboardIDs.contains(boardID) {
+            let targets = self.actionTargets(for: item)
+            if targets.count > 1 {
+                self.togglePinboard(boardID, for: targets)
+            } else if item.pinboardIDs.contains(boardID) {
                 try? self.store.remove(clipID: item.id, fromPinboard: boardID)
+                self.reloadData()
             } else {
                 try? self.store.assign(clipID: item.id, toPinboard: boardID)
+                self.reloadData()
             }
-            self.reloadData()
         }
         card.dragDelegate = self
         return card
@@ -993,6 +1064,63 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
                 }
             }
         }
+    }
+
+    // MARK: - Multi-selection and pinboard actions
+
+    /// Highlights the selection after ⌘-click, ⇧-click or ⇧←/⇧→ and scrolls its focused card into view.
+    private func focusSelectedCard() {
+        cardWantsPreviewOnSpace = true
+        panel.makeFirstResponder(panel)
+        refreshSelectionHighlight()
+        let index = state.selectedIndex
+        guard index < cardViews.count else { return }
+        cardViews[index].scrollToVisible(cardViews[index].bounds.insetBy(dx: -24, dy: 0))
+        realizeVisibleCards()
+    }
+
+    /// Removes every target from the pinboard when all are in it, otherwise adds the missing ones.
+    private func togglePinboard(_ boardID: String, for targets: [ClipItem]) {
+        do {
+            if targets.allSatisfy({ $0.pinboardIDs.contains(boardID) }) {
+                try store.bulkRemove(clipIDs: targets.map(\.id), fromPinboard: boardID)
+            } else {
+                try store.bulkAssign(clipIDs: targets.filter { !$0.pinboardIDs.contains(boardID) }.map(\.id), toPinboard: boardID)
+            }
+        } catch {
+            FloatingToast.show("Couldn't update pinboard: \(error.localizedDescription)")
+        }
+        reloadData()
+    }
+
+    /// Moves items of the open pinboard to the front of another pinboard, keeping their order.
+    private func moveClips(_ targets: [ClipItem], toPinboard targetID: String) {
+        guard let sourceID = state.activePinboardID else { return }
+        do {
+            for item in targets.reversed() {
+                try store.moveClip(id: item.id, fromPinboard: sourceID, toPinboard: targetID)
+            }
+        } catch {
+            FloatingToast.show("Couldn't move to pinboard: \(error.localizedDescription)")
+        }
+        reloadData()
+    }
+
+    /// Puts a pinned clip where `targetID` is in the open pinboard. Positions count every item in the
+    /// pinboard, including ones a search or filter hides, so the target's full-order index is used.
+    @discardableResult
+    private func movePinnedClip(_ clipID: String, toPositionOf targetID: String) -> Bool {
+        guard let boardID = state.activePinboardID, clipID != targetID else { return false }
+        let order = ((try? store.fetchClips(query: ClipQuery(pinboardID: boardID, limit: Int(Int32.max)))) ?? []).map(\.id)
+        guard let toIndex = order.firstIndex(of: targetID) else { return false }
+        do {
+            try store.reorderPinboardClip(clipID: clipID, inPinboard: boardID, toIndex: toIndex)
+        } catch {
+            FloatingToast.show("Couldn't reorder: \(error.localizedDescription)")
+            return false
+        }
+        reloadData(keepingSelectionOn: clipID)
+        return true
     }
 
     // MARK: - Create and edit content
@@ -1128,27 +1256,33 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         slot.layer?.add(fade, forKey: "undoReveal")
     }
 
-    /// Removes one clip from the drawer immediately, then deletes it from the database in the background.
-    private func deleteClip(id: String) {
-        guard let removedIndex = clips.firstIndex(where: { $0.id == id }) else { return }
-        guard removedIndex < cardViews.count else {
-            pendingDeletedIDs.insert(id)
+    /// Removes clips from the drawer immediately, then deletes them from the database in the background
+    /// as one undo entry.
+    private func deleteClips(ids: [String]) {
+        let removedIndices = ids.compactMap { id in clips.firstIndex(where: { $0.id == id }) }.sorted()
+        guard !removedIndices.isEmpty else { return }
+        let removedIDs = removedIndices.map { clips[$0].id }
+        state.clearMultiSelection()
+        guard let lastRemoved = removedIndices.last, lastRemoved < cardViews.count else {
+            pendingDeletedIDs.formUnion(removedIDs)
             reloadData()
-            scheduleDelete(id: id)
+            scheduleDelete(ids: removedIDs)
             return
         }
 
-        let removedCard = cardViews[removedIndex]
-        realize(removedIndex)
+        let removedCards = removedIndices.map { cardViews[$0] }
+        removedIndices.forEach { realize($0) }
         var previousFrames: [ObjectIdentifier: NSRect] = [:]
-        for card in cardViews where card !== removedCard {
+        for card in cardViews where !removedCards.contains(where: { $0 === card }) {
             previousFrames[ObjectIdentifier(card)] = card.frame
         }
 
-        clips.remove(at: removedIndex)
-        cardViews.remove(at: removedIndex)
-        state.removeItem(at: removedIndex)
-        pendingDeletedIDs.insert(id)
+        for index in removedIndices.reversed() {
+            clips.remove(at: index)
+            cardViews.remove(at: index)
+            state.removeItem(at: index)
+        }
+        pendingDeletedIDs.formUnion(removedIDs)
 
         // The drawer shows at most 80 clips; deleting one can reveal the next clip in history.
         let query = ClipQuery(
@@ -1162,10 +1296,9 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         guard refreshed.prefix(clips.count).map(\.id) == clips.map(\.id) else {
             // The stored list no longer matches what is on screen; fall back to a full reload.
             reloadData()
-            scheduleDelete(id: id)
+            scheduleDelete(ids: removedIDs)
             return
         }
-        let maskSecrets = settingsProvider().maskSecretsInPreview
         for item in refreshed.dropFirst(clips.count) {
             let slot = ClipCardSlotView(clipID: item.id)
             clips.append(item)
@@ -1176,14 +1309,18 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let host = cardStack.superview
-        let ghostFrame = host.map { cardStack.convert(removedCard.frame, to: $0) } ?? removedCard.frame
-        cardStack.removeArrangedSubview(removedCard)
-        removedCard.removeFromSuperview()
+        let ghosts = removedCards.map { card in
+            (card: card, frame: host.map { cardStack.convert(card.frame, to: $0) } ?? card.frame)
+        }
+        for card in removedCards {
+            cardStack.removeArrangedSubview(card)
+            card.removeFromSuperview()
+        }
 
         for (i, slot) in cardViews.enumerated() {
             slot.card?.updateIndex(i)
-            slot.card?.isSelected = (i == state.selectedIndex)
         }
+        refreshSelectionHighlight()
         realizeVisibleCards()
         countLabel.stringValue = "\(clips.count)"
         emptyLabel.isHidden = !clips.isEmpty
@@ -1191,18 +1328,21 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         cardStack.superview?.layoutSubtreeIfNeeded()
         if !reduceMotion {
             if let host {
-                removedCard.translatesAutoresizingMaskIntoConstraints = true
-                removedCard.frame = ghostFrame
-                removedCard.alphaValue = 1
-                host.addSubview(removedCard)
-                NSAnimationContext.runAnimationGroup({ context in
-                    context.duration = 0.12
-                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                    removedCard.animator().alphaValue = 0
-                }, completionHandler: {
-                    removedCard.removeFromSuperview()
+                for ghost in ghosts {
+                    let removedCard = ghost.card
+                    removedCard.translatesAutoresizingMaskIntoConstraints = true
+                    removedCard.frame = ghost.frame
                     removedCard.alphaValue = 1
-                })
+                    host.addSubview(removedCard)
+                    NSAnimationContext.runAnimationGroup({ context in
+                        context.duration = 0.12
+                        context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                        removedCard.animator().alphaValue = 0
+                    }, completionHandler: {
+                        removedCard.removeFromSuperview()
+                        removedCard.alphaValue = 1
+                    })
+                }
             }
             for card in cardViews {
                 guard let old = previousFrames[ObjectIdentifier(card)], let layer = card.layer else { continue }
@@ -1222,22 +1362,29 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             selected.scrollToVisible(selected.bounds.insetBy(dx: -24, dy: 0))
         }
 
-        scheduleDelete(id: id)
+        scheduleDelete(ids: removedIDs)
     }
 
-    /// Deletes in the background after reading the full clip and its pinboards, so the delete can be undone.
-    private func scheduleDelete(id: String) {
+    /// Deletes in the background after reading each full clip and its pinboards, so the deletes can be
+    /// undone together. Clips that fail to delete stay out of the undo entry.
+    private func scheduleDelete(ids: [String]) {
         deleteQueue.async { [store, weak self] in
-            let snapshot = (try? store.getClip(id: id)).map { DeletedClipSnapshot(item: $0, pinboardIDs: $0.pinboardIDs) }
-            let succeeded = (try? store.deleteClip(id: id)) != nil
+            var snapshots: [DeletedClipSnapshot] = []
+            var anyFailed = false
+            for id in ids {
+                let snapshot = (try? store.getClip(id: id)).map { DeletedClipSnapshot(item: $0, pinboardIDs: $0.pinboardIDs) }
+                if (try? store.deleteClip(id: id)) != nil {
+                    if let snapshot { snapshots.append(snapshot) }
+                } else {
+                    anyFailed = true
+                }
+            }
+            let deleted = snapshots
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.pendingDeletedIDs.remove(id)
-                if succeeded, let snapshot {
-                    self.recordUndo(.deleteClips([snapshot]))
-                } else if !succeeded {
-                    self.reloadData()
-                }
+                self.pendingDeletedIDs.subtract(ids)
+                if !deleted.isEmpty { self.recordUndo(.deleteClips(deleted)) }
+                if anyFailed { self.reloadData() }
             }
         }
     }
@@ -1246,9 +1393,12 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         cardWantsPreviewOnSpace = true
         panel.makeFirstResponder(panel)
         state.select(index: index)
-        for (i, cv) in cardViews.enumerated() {
-            cv.card?.isSelected = (i == state.selectedIndex)
+        if index < clips.count {
+            state.setSingleSelection(index: index, clipID: clips[index].id)
+        } else {
+            state.clearMultiSelection()
         }
+        refreshSelectionHighlight()
         if index < cardViews.count {
             cardViews[index].scrollToVisible(cardViews[index].bounds.insetBy(dx: -24, dy: 0))
             realizeVisibleCards()
@@ -1262,6 +1412,63 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         let plain = plainText || settingsProvider().pastePlainTextByDefault
         copyItem(item, plainText: plain)
         deliverPasteboard(plainText: plain)
+    }
+
+    private func pasteClips(_ items: [ClipItem], plainText: Bool) {
+        let plain = plainText || settingsProvider().pastePlainTextByDefault
+        guard writeClips(items, plainText: plain) else { return }
+        deliverPasteboard(plainText: plain)
+    }
+
+    /// Returns false when there was nothing to copy.
+    @discardableResult
+    private func copyClips(_ items: [ClipItem]) -> Bool {
+        writeClips(items, plainText: false)
+    }
+
+    /// Writes one clip as usual, or several following `BulkPastePlanner`.
+    private func writeClips(_ items: [ClipItem], plainText: Bool) -> Bool {
+        switch BulkPastePlanner.plan(for: items) {
+        case .empty:
+            return false
+        case .single(let item):
+            copyItem(item, plainText: plainText)
+        case .joinedText(let text, let notice):
+            if let notice { FloatingToast.show(notice) }
+            let textual = items.filter { $0.kind != .image && $0.kind != .file }
+            let includesRichText = !plainText && !settingsProvider().pastePlainTextByDefault
+            let rtf = includesRichText ? Self.combinedRTF(textual) : nil
+            let pb = NSPasteboard.general
+            monitor.suppressNextCapture()
+            pb.clearContents()
+            if let rtf {
+                let pbItem = NSPasteboardItem()
+                pbItem.setString(text, forType: .string)
+                pbItem.setData(rtf, forType: .rtf)
+                pb.writeObjects([pbItem])
+            } else {
+                pb.setString(text, forType: .string)
+            }
+        case .separateMedia(let media):
+            let pb = NSPasteboard.general
+            monitor.suppressNextCapture()
+            pb.clearContents()
+            let writers = media.flatMap { DragWriters.pasteboardItems(for: DragPayloadBuilder.payload(for: $0, includeRichText: false)) }
+            pb.writeObjects(writers)
+        }
+        return true
+    }
+
+    /// One RTF document of every clip separated by newlines, or nil unless every clip has stored RTF.
+    private static func combinedRTF(_ items: [ClipItem]) -> Data? {
+        let combined = NSMutableAttributedString()
+        for (index, item) in items.enumerated() {
+            guard let data = item.rtfData,
+                  let part = NSAttributedString(rtf: data, documentAttributes: nil) else { return nil }
+            if index > 0 { combined.append(NSAttributedString(string: "\n")) }
+            combined.append(part)
+        }
+        return combined.rtf(from: NSRange(location: 0, length: combined.length), documentAttributes: [:])
     }
 
     /// Every paste gesture (Return, double-click, numbered paste, menus, transforms) goes through the paste destination setting.
@@ -1395,6 +1602,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
                 transformController.dismiss()
             } else if previewController.isVisible {
                 previewController.dismiss()
+            } else if state.isMultiSelecting {
+                selectCard(at: state.selectedIndex)
             } else if !state.searchQuery.isEmpty {
                 setSearchQuery("")
             } else {
@@ -1406,8 +1615,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             openItem(clips[state.selectedIndex])
             return true
         case .copyClip:
-            guard state.selectedIndex < clips.count else { return true }
-            copyItem(clips[state.selectedIndex])
+            guard copyClips(selectedClips()) else { return true }
             realize(state.selectedIndex)?.showCopied()
             return true
         case .paste, .pastePlain:
@@ -1415,8 +1623,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
                 transformController.applySelected()
                 return true
             }
-            guard state.selectedIndex < clips.count else { return true }
-            pasteItem(clips[state.selectedIndex], plainText: action == .pastePlain)
+            pasteClips(selectedClips(), plainText: action == .pastePlain)
             return true
         case .quickPaste(let index), .quickPastePlain(let index):
             guard index < clips.count else { return true }
@@ -1444,12 +1651,24 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             editContent(clips[state.selectedIndex])
             return true
         case .deleteClip:
-            guard state.selectedIndex < clips.count else { return true }
-            deleteClip(id: clips[state.selectedIndex].id)
+            deleteClips(ids: selectedClips().map(\.id))
             return true
         case .undo:
             guard undoHistory.canUndo else { return false }
             performUndo()
+            return true
+        case .extendSelectionLeft, .extendSelectionRight:
+            state.extendSelection(delta: action == .extendSelectionLeft ? -1 : 1, allIDs: clips.map(\.id))
+            focusSelectedCard()
+            return true
+        case .selectAll:
+            guard !clips.isEmpty else { return true }
+            state.selectAll(allIDs: clips.map(\.id))
+            focusSelectedCard()
+            return true
+        case .createPinboard:
+            // The prompt runs a modal alert; start it after this key event finishes.
+            DispatchQueue.main.async { [weak self] in self?.promptNewPinboard() }
             return true
         case .moveLeft:
             selectCard(at: state.moveSelection(delta: -1))
@@ -1536,9 +1755,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
 
         // Forward Delete or Cmd+Backspace -> delete selected clip
         if (event.keyCode == 117) || (mods == .command && event.keyCode == 51) {
-            if state.selectedIndex < clips.count {
-                deleteClip(id: clips[state.selectedIndex].id)
-            }
+            deleteClips(ids: selectedClips().map(\.id))
             return true
         }
 
@@ -1579,6 +1796,10 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         removeMonitors()
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
+            // ⌘A in an empty search selects every card rather than the empty search text.
+            if event.window === self.panel, event.keyCode == 0, self.shouldHandleKey(event), self.handleShortcut(event) {
+                return nil
+            }
             if let text = NSApp.keyWindow?.firstResponder as? NSTextView,
                event.window === NSApp.keyWindow,
                (event.window === self.panel || event.window === self.previewController.keyPanel) {
@@ -1698,8 +1919,11 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     @objc private func deletePinboardFromMenu(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
         try? store.deletePinboard(id: id)
-        if state.activePinboardID == id { state.activePinboardID = nil }
-        reloadData()
+        if state.activePinboardID == id {
+            showPinboard(nil)
+        } else {
+            reloadData()
+        }
     }
 
     private func promptNewPinboard() {
@@ -1721,8 +1945,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
                 let palette = ["#88C0D0", "#D08770", "#A3BE8C", "#EBCB8B", "#B48EAD"]
                 let color = palette[pinboards.count % palette.count]
                 if let created = try? store.createPinboard(name: name, colorHex: color) {
-                    state.activePinboardID = created.id
-                    reloadData()
+                    showPinboard(created.id)
                 }
             }
         }
@@ -1785,6 +2008,13 @@ extension DrawerPanelController: ClipDragDelegate {
 extension DrawerPanelController: DrawerDropDelegate {
     func drawerDropTargetPinboard(forPill pillPinboardID: String?) -> String? {
         pillPinboardID ?? state.activePinboardID
+    }
+
+    func drawerReorderDrop(clipID: String, at windowPoint: NSPoint) -> Bool {
+        guard state.activePinboardID != nil, clips.contains(where: { $0.id == clipID }),
+              let target = cardViews.firstIndex(where: { $0.convert($0.bounds, to: nil).contains(windowPoint) }),
+              target < clips.count else { return false }
+        return movePinnedClip(clipID, toPositionOf: clips[target].id)
     }
 
     func drawerPerformDrop(_ contents: DropContents, pinboardID: String?) -> Bool {

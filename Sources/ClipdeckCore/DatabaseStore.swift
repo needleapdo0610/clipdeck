@@ -41,6 +41,11 @@ public final class DatabaseStore: @unchecked Sendable {
     /// Set when the rich text columns could not be added or backed up; clips then keep plain text only.
     public private(set) var richTextMigrationWarning: String?
     public static let richTextMigratedKey = "rich_text_migrated"
+    /// False for a read-only open of an older database, or when the pinboard order migration was skipped.
+    private var hasPinboardPosition = true
+    /// Set when `pinboard_items.position` could not be added or backed up; pinboards then keep recency order.
+    public private(set) var pinboardOrderMigrationWarning: String?
+    public static let pinboardOrderMigratedKey = "pinboard_order_migrated"
 
     public init(path: String = ClipdeckPaths.databaseURL.path, readOnly: Bool = false) throws {
         self.path = path
@@ -67,6 +72,7 @@ public final class DatabaseStore: @unchecked Sendable {
         }
         hasLabelColumns = columnExists("clips", "custom_title") && columnExists("clips", "keywords_json")
         hasRichTextColumns = richTextColumnsExist
+        hasPinboardPosition = columnExists("pinboard_items", "position")
     }
 
     /// Columns read by `readClipRow`, in index order.
@@ -207,6 +213,42 @@ public final class DatabaseStore: @unchecked Sendable {
         }
         hasRichTextColumns = richTextColumnsExist
         try separatePinboardCopies()
+        // Same failure handling again: without a backup the column is not added and pinboards keep recency order.
+        do {
+            try migratePinboardOrder()
+        } catch {
+            pinboardOrderMigrationWarning = "Pinboard ordering is unavailable: " + error.localizedDescription
+            NSLog("Clipdeck pinboard order migration failed: %@", error.localizedDescription)
+        }
+        hasPinboardPosition = columnExists("pinboard_items", "position")
+    }
+
+    /// Adds `pinboard_items.position` and numbers each pinboard's items in the order they were shown
+    /// (most recently updated first), all in one transaction.
+    private func migratePinboardOrder() throws {
+        let hasColumn = columnExists("pinboard_items", "position")
+        if hasColumn, try metaValue(Self.pinboardOrderMigratedKey) == "1" { return }
+        if !hasColumn { try backupBeforeMigration(suffix: "pinboard-order") }
+        try execute("BEGIN IMMEDIATE;")
+        do {
+            if !hasColumn {
+                try execute("ALTER TABLE pinboard_items ADD COLUMN position INTEGER NOT NULL DEFAULT 0;")
+            }
+            try execute("""
+            UPDATE pinboard_items SET position = (
+                SELECT COUNT(*) FROM pinboard_items p2
+                JOIN clips c2 ON c2.id = p2.clip_id
+                JOIN clips c1 ON c1.id = pinboard_items.clip_id
+                WHERE p2.pinboard_id = pinboard_items.pinboard_id
+                  AND (c2.updated_at > c1.updated_at OR (c2.updated_at = c1.updated_at AND c2.rowid > c1.rowid))
+            );
+            """)
+            try setMetaValue(Self.pinboardOrderMigratedKey, "1")
+            try execute("COMMIT;")
+        } catch {
+            try? execute("ROLLBACK;")
+            throw error
+        }
     }
 
     private func migrateRichTextColumns() throws {
@@ -596,8 +638,8 @@ public final class DatabaseStore: @unchecked Sendable {
         }
 
         if let pinboardID = query.pinboardID {
-            joins.append("JOIN pinboard_items ON pinboard_items.clip_id = clips.id")
-            clauses.append("pinboard_items.pinboard_id = ?")
+            joins.append("JOIN pinboard_items cp ON cp.clip_id = clips.id")
+            clauses.append("cp.pinboard_id = ?")
             bindings.append(pinboardID)
         } else {
             // History, All, and kind tabs never show the independent copies stored in pinboards.
@@ -616,7 +658,11 @@ public final class DatabaseStore: @unchecked Sendable {
         var sql = "SELECT \(clipColumnsSQL) FROM clips"
         if !joins.isEmpty { sql += " " + joins.joined(separator: " ") }
         if !clauses.isEmpty { sql += " WHERE " + clauses.joined(separator: " AND ") }
-        sql += " ORDER BY clips.updated_at DESC LIMIT ?;"
+        if query.pinboardID != nil && hasPinboardPosition {
+            sql += " ORDER BY cp.position ASC, clips.created_at DESC LIMIT ?;"
+        } else {
+            sql += " ORDER BY clips.updated_at DESC LIMIT ?;"
+        }
 
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
@@ -771,7 +817,8 @@ public final class DatabaseStore: @unchecked Sendable {
         defer { lock.unlock() }
         try execute("BEGIN IMMEDIATE;")
         do {
-            for snapshot in snapshots {
+            // Each pinboard item goes to the front, so insert the last snapshot first to keep their order.
+            for snapshot in snapshots.reversed() {
                 if try scalarText("SELECT COUNT(*) FROM clips WHERE id = ? OR content_hash = ?;", [snapshot.item.id, snapshot.item.contentHash]) != "0" {
                     throw ClipRestoreError.clipExists
                 }
@@ -850,9 +897,11 @@ public final class DatabaseStore: @unchecked Sendable {
         return sqlite3_changes(db) > 0
     }
 
-    /// Caller holds the lock.
+    /// Links a clip to a pinboard as its first item. Caller holds the lock.
     private func insertPinboardItem(pinboardID: String, clipID: String, pinnedAt: Date, ignoreConflicts: Bool = false) throws {
-        let sql = "INSERT \(ignoreConflicts ? "OR IGNORE " : "")INTO pinboard_items (pinboard_id, clip_id, pinned_at) VALUES (?, ?, ?);"
+        let position = hasPinboardPosition ? ", position" : ""
+        let positionValue = hasPinboardPosition ? ", (SELECT coalesce(MIN(position), 0) - 1 FROM pinboard_items WHERE pinboard_id = ?1)" : ""
+        let sql = "INSERT \(ignoreConflicts ? "OR IGNORE " : "")INTO pinboard_items (pinboard_id, clip_id, pinned_at\(position)) VALUES (?1, ?2, ?3\(positionValue));"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             throw DatabaseError.prepareFailed(lastErrorMessage())
@@ -1197,32 +1246,150 @@ public final class DatabaseStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard let source = try getClip(id: clipID) else { return }
+        try assignCopy(of: source, toPinboard: pinboardID)
+    }
+
+    /// Caller holds the lock.
+    private func assignCopy(of source: ClipItem, toPinboard pinboardID: String) throws {
+        if try pinboardCopy(matching: source, in: pinboardID) != nil { return }
+        let copyID = try copyClip(id: source.id)
+        try insertPinboardItem(pinboardID: pinboardID, clipID: copyID, pinnedAt: Date(), ignoreConflicts: true)
+    }
+
+    /// The id of a clip in the pinboard with the same content as `source`. Caller holds the lock.
+    private func pinboardCopy(matching source: ClipItem, in pinboardID: String) throws -> String? {
         let filesJSON = (try? String(data: JSONEncoder().encode(source.filePaths), encoding: .utf8)) ?? "[]"
-        let duplicate = try scalarText("""
+        return try scalarText("""
         SELECT c.id FROM clips c JOIN pinboard_items pi ON pi.clip_id = c.id
         WHERE pi.pinboard_id = ? AND c.kind = ? AND c.text_content = ? AND coalesce(c.image_path, '') = ? AND c.file_paths_json = ? LIMIT 1;
         """, [pinboardID, source.kind.rawValue, source.textContent, source.imagePath ?? "", filesJSON])
-        if duplicate != nil { return }
-        let copyID = try copyClip(id: clipID)
-        let sql = "INSERT OR IGNORE INTO pinboard_items (pinboard_id, clip_id, pinned_at) VALUES (?, ?, ?);"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-            throw DatabaseError.prepareFailed(lastErrorMessage())
-        }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_text(stmt, 1, pinboardID, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 2, copyID, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_double(stmt, 3, Date().timeIntervalSince1970)
-        guard sqlite3_step(stmt) == SQLITE_DONE else {
-            throw DatabaseError.stepFailed(lastErrorMessage())
-        }
     }
 
     public func remove(clipID: String, fromPinboard pinboardID: String) throws {
         lock.lock()
         defer { lock.unlock() }
+        try removeLink(clipID: clipID, fromPinboard: pinboardID)
+    }
+
+    /// Unlinks a clip and drops it when it was a pinboard copy no other pinboard uses. Caller holds the lock.
+    private func removeLink(clipID: String, fromPinboard pinboardID: String) throws {
         try run("DELETE FROM pinboard_items WHERE pinboard_id = ? AND clip_id = ?;", [pinboardID, clipID])
         try run("DELETE FROM clips WHERE id = ? AND in_history = 0 AND id NOT IN (SELECT clip_id FROM pinboard_items);", [clipID])
+    }
+
+    /// Copies every clip into the pinboard in one transaction, keeping their order at the front.
+    /// Throws, and changes nothing, when the pinboard or any clip does not exist.
+    public func bulkAssign(clipIDs: [String], toPinboard pinboardID: String) throws {
+        try inTransaction {
+            try requirePinboard(pinboardID)
+            var sources: [ClipItem] = []
+            for clipID in clipIDs {
+                guard let source = try getClip(id: clipID) else { throw ClipRestoreError.clipMissing }
+                sources.append(source)
+            }
+            for source in sources.reversed() {
+                try assignCopy(of: source, toPinboard: pinboardID)
+            }
+        }
+    }
+
+    /// Removes every clip from the pinboard in one transaction.
+    /// Throws, and changes nothing, when the pinboard does not exist or a clip is not in it.
+    public func bulkRemove(clipIDs: [String], fromPinboard pinboardID: String) throws {
+        try inTransaction {
+            try requirePinboard(pinboardID)
+            for clipID in clipIDs {
+                try requireLink(clipID: clipID, pinboardID: pinboardID)
+                try removeLink(clipID: clipID, fromPinboard: pinboardID)
+            }
+        }
+    }
+
+    /// Moves a pinboard item to `newIndex` in its pinboard (clamped) and renumbers the pinboard.
+    public func reorderPinboardClip(clipID: String, inPinboard pinboardID: String, toIndex newIndex: Int) throws {
+        try inTransaction {
+            try requirePinboardOrder()
+            var order = try pinboardOrder(pinboardID)
+            guard let current = order.firstIndex(of: clipID) else { throw ClipRestoreError.clipMissing }
+            order.remove(at: current)
+            order.insert(clipID, at: min(max(newIndex, 0), order.count))
+            for (position, id) in order.enumerated() {
+                try run("UPDATE pinboard_items SET position = ? WHERE pinboard_id = ? AND clip_id = ?;", [String(position), pinboardID, id])
+            }
+        }
+    }
+
+    /// Moves a pinboard item to the front of another pinboard. When the target already holds the same
+    /// content, the source item is removed instead of adding a duplicate.
+    public func moveClip(id clipID: String, fromPinboard sourceID: String, toPinboard targetID: String) throws {
+        guard sourceID != targetID else { return }
+        try inTransaction {
+            try requirePinboard(targetID)
+            try requireLink(clipID: clipID, pinboardID: sourceID)
+            guard let clip = try getClip(id: clipID) else { throw ClipRestoreError.clipMissing }
+            if try pinboardCopy(matching: clip, in: targetID) != nil {
+                try removeLink(clipID: clipID, fromPinboard: sourceID)
+                return
+            }
+            if hasPinboardPosition {
+                try run("""
+                UPDATE pinboard_items SET pinboard_id = ?1,
+                    position = (SELECT coalesce(MIN(position), 0) - 1 FROM pinboard_items WHERE pinboard_id = ?1)
+                WHERE pinboard_id = ?2 AND clip_id = ?3;
+                """, [targetID, sourceID, clipID])
+            } else {
+                try run("UPDATE pinboard_items SET pinboard_id = ? WHERE pinboard_id = ? AND clip_id = ?;", [targetID, sourceID, clipID])
+            }
+        }
+    }
+
+    /// Runs body inside BEGIN IMMEDIATE / COMMIT and rolls back when it throws.
+    private func inTransaction(_ body: () throws -> Void) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try execute("BEGIN IMMEDIATE;")
+        do {
+            try body()
+            try execute("COMMIT;")
+        } catch {
+            try? execute("ROLLBACK;")
+            throw error
+        }
+    }
+
+    private func requirePinboard(_ pinboardID: String) throws {
+        if try scalarText("SELECT COUNT(*) FROM pinboards WHERE id = ?;", [pinboardID]) == "0" {
+            throw ClipRestoreError.pinboardMissing
+        }
+    }
+
+    private func requireLink(clipID: String, pinboardID: String) throws {
+        if try scalarText("SELECT COUNT(*) FROM pinboard_items WHERE pinboard_id = ? AND clip_id = ?;", [pinboardID, clipID]) == "0" {
+            throw ClipRestoreError.clipMissing
+        }
+    }
+
+    private func requirePinboardOrder() throws {
+        guard hasPinboardPosition else {
+            throw DatabaseError.stepFailed(pinboardOrderMigrationWarning ?? "Pinboard ordering is unavailable for this database.")
+        }
+    }
+
+    /// Clip ids of a pinboard in display order. Caller holds the lock.
+    private func pinboardOrder(_ pinboardID: String) throws -> [String] {
+        let sql = """
+        SELECT cp.clip_id FROM pinboard_items cp JOIN clips ON clips.id = cp.clip_id
+        WHERE cp.pinboard_id = ? ORDER BY cp.position ASC, clips.created_at DESC;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw DatabaseError.prepareFailed(lastErrorMessage()) }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, pinboardID, -1, SQLITE_TRANSIENT)
+        var ids: [String] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let id = columnText(stmt, 0) { ids.append(id) }
+        }
+        return ids
     }
 
     public func pinboardIDs(forClip clipID: String) throws -> [String] {

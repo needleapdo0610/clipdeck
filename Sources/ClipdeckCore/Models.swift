@@ -367,8 +367,67 @@ public struct DrawerState: Equatable, Sendable {
     public var activePinboardID: String? = nil
     public var activeKindFilter: ClipKind? = nil
     public var searchQuery: String = ""
+    /// Clip ids in a multi-selection, in display order. One id or none means only `selectedIndex` is selected.
+    public var selectedClipIDs: [String] = []
+    /// Where ⇧-click and ⇧←/⇧→ ranges start.
+    public var selectionAnchorIndex: Int? = nil
 
     public init() {}
+
+    public var isMultiSelecting: Bool { selectedClipIDs.count > 1 }
+
+    public mutating func setSingleSelection(index: Int, clipID: String) {
+        select(index: index)
+        selectedClipIDs = [clipID]
+        selectionAnchorIndex = selectedIndex
+    }
+
+    /// ⌘-click: adds or removes a clip, starting from the card that was selected before.
+    public mutating func toggleSelection(clipID: String, at index: Int, allIDs: [String]) {
+        guard index >= 0, index < allIDs.count else { return }
+        if !isMultiSelecting {
+            selectedClipIDs = selectedIndex < allIDs.count ? [allIDs[selectedIndex]] : []
+        }
+        var chosen = Set(selectedClipIDs)
+        if chosen.contains(clipID) {
+            chosen.remove(clipID)
+        } else {
+            chosen.insert(clipID)
+            selectedIndex = index
+        }
+        selectedClipIDs = allIDs.filter { chosen.contains($0) }
+        let focusRemoved = selectedIndex >= allIDs.count || !chosen.contains(allIDs[selectedIndex])
+        if focusRemoved, let last = selectedClipIDs.last, let lastIndex = allIDs.firstIndex(of: last) {
+            selectedIndex = lastIndex
+        }
+        selectionAnchorIndex = selectedIndex
+    }
+
+    /// ⇧-click: selects every clip between the anchor and index. The anchor stays put.
+    public mutating func selectRange(to index: Int, allIDs: [String]) {
+        guard !allIDs.isEmpty else { return }
+        let target = min(max(index, 0), allIDs.count - 1)
+        let anchor = min(max((isMultiSelecting ? selectionAnchorIndex : nil) ?? selectedIndex, 0), allIDs.count - 1)
+        selectedClipIDs = Array(allIDs[min(anchor, target)...max(anchor, target)])
+        selectionAnchorIndex = anchor
+        selectedIndex = target
+    }
+
+    /// ⇧← / ⇧→: grows or shrinks the range by moving its free end.
+    public mutating func extendSelection(delta: Int, allIDs: [String]) {
+        guard !allIDs.isEmpty else { return }
+        selectRange(to: selectedIndex + delta, allIDs: allIDs)
+    }
+
+    public mutating func selectAll(allIDs: [String]) {
+        selectedClipIDs = allIDs
+        selectionAnchorIndex = allIDs.isEmpty ? nil : 0
+    }
+
+    public mutating func clearMultiSelection() {
+        selectedClipIDs = []
+        selectionAnchorIndex = nil
+    }
 
     public mutating func open() {
         isVisible = true
@@ -445,6 +504,7 @@ public struct DrawerState: Equatable, Sendable {
         let next = ((current + delta) % order.count + order.count) % order.count
         activePinboardID = order[next]
         selectedIndex = 0
+        clearMultiSelection()
         return activePinboardID
     }
 
@@ -453,6 +513,7 @@ public struct DrawerState: Equatable, Sendable {
         activeKindFilter = nil
         activePinboardID = nil
         selectedIndex = 0
+        clearMultiSelection()
     }
 }
 

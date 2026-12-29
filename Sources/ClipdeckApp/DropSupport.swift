@@ -55,6 +55,8 @@ protocol DrawerDropDelegate: AnyObject {
     /// pinboardID nil means the drawer body (use the active pinboard, if any).
     func drawerDropTargetPinboard(forPill pillPinboardID: String?) -> String?
     func drawerPerformDrop(_ contents: DropContents, pinboardID: String?) -> Bool
+    /// A card dropped onto another card of the open pinboard; returns false when it is not a reorder.
+    func drawerReorderDrop(clipID: String, at windowPoint: NSPoint) -> Bool
     func drawerDropHighlightChanged(_ highlighted: Bool)
 }
 
@@ -90,6 +92,9 @@ final class DrawerDropHostView: FirstClickView {
         dropDelegate?.drawerDropHighlightChanged(false)
         let c = DropReader.read(sender.draggingPasteboard)
         guard !c.isEmpty else { return false }
+        if let clipID = c.clipID, dropDelegate?.drawerReorderDrop(clipID: clipID, at: sender.draggingLocation) == true {
+            return true
+        }
         return dropDelegate?.drawerPerformDrop(c, pinboardID: dropDelegate?.drawerDropTargetPinboard(forPill: nil)) ?? false
     }
 

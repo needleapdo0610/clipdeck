@@ -23,6 +23,10 @@ public enum DrawerShortcut: Equatable, Sendable {
     case createItem
     case editItem
     case undo
+    case extendSelectionLeft
+    case extendSelectionRight
+    case selectAll
+    case createPinboard
     case escape
     case none
 }
@@ -114,6 +118,16 @@ public enum ShortcutDispatcher {
             return .createItem
         }
 
+        // ⇧⌘N (key code 45) creates a pinboard.
+        if command && shift && keyCode == 45 {
+            return .createPinboard
+        }
+
+        // ⌘A (key code 0) selects every card; a non-empty search being edited keeps text selection.
+        if command && !shift && keyCode == 0 {
+            return (!context.searchIsEditing || context.searchIsEmpty) ? .selectAll : .none
+        }
+
         // ⌘E (key code 14) edits the selected clip's content.
         if command && !shift && keyCode == 14 {
             return .editItem
@@ -168,6 +182,14 @@ public enum ShortcutDispatcher {
                 return .none
             }
             return .moveRight
+        }
+
+        // ⇧← ⇧→ extend the card selection; editing a search keeps text selection.
+        if !command && shift && (keyCode == 123 || keyCode == 124) {
+            if !context.searchIsEmpty && context.searchIsEditing && !context.cardSelectedForPreview {
+                return .none
+            }
+            return keyCode == 123 ? .extendSelectionLeft : .extendSelectionRight
         }
 
         if !command && !shift && context.transformVisible && keyCode == 126 {

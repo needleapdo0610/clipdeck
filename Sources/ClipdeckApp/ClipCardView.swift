@@ -54,6 +54,15 @@ public final class ClipCardView: FirstClickView {
     public var onDelete: (() -> Void)?
     public var onTogglePinboard: ((String) -> Void)?
     public var pinboardsProvider: (() -> [Pinboard])?
+    /// ⌘-click and ⇧-click.
+    public var onToggleSelect: (() -> Void)?
+    public var onExtendSelect: (() -> Void)?
+    /// The clips a menu action applies to: the whole multi-selection when this card is in it, else this clip.
+    public var actionTargetsProvider: (() -> [ClipItem])?
+    /// The pinboard tab being shown, or nil for history; read when the context menu opens.
+    public var activePinboardProvider: (() -> String?)?
+    public var onMoveInPinboard: ((Int) -> Void)?
+    public var onMoveToPinboard: ((String) -> Void)?
     public var onEditLabels: (() -> Void)?
     public var onClearLabels: (() -> Void)?
     /// Opens the content editor; offered for text, code, link and color clips.
@@ -978,6 +987,13 @@ public final class ClipCardView: FirstClickView {
     }
 
     public override func mouseDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags.contains(.command) || flags.contains(.shift) {
+            dragStartPoint = nil
+            pendingClickPaste = nil
+            if flags.contains(.command) { onToggleSelect?() } else { onExtendSelect?() }
+            return
+        }
         // A single click on the badge or keywords opens the label editor instead of selecting or dragging;
         // a double click still pastes.
         if event.clickCount == 1, isLabelArea(event), onSaveTitle != nil || onEditLabels != nil {
@@ -993,15 +1009,15 @@ public final class ClipCardView: FirstClickView {
         }
         dragStartPoint = event.locationInWindow
         didStartDrag = false
-        let shift = event.modifierFlags.contains(.shift)
         if event.clickCount >= 2 {
             pendingClickPaste = nil
-            onPaste?(shift)
+            onPaste?(false)
             return
         }
         // Defer click actions to mouseUp so a press-and-drag can start a drag instead.
-        if isSelected {
-            pendingClickPaste = shift
+        // A plain click inside a multi-selection narrows it to this card rather than pasting all of it.
+        if isSelected && !isInMultiSelection {
+            pendingClickPaste = false
         } else {
             pendingClickPaste = nil
             onSelect?()
@@ -1028,8 +1044,18 @@ public final class ClipCardView: FirstClickView {
         onPaste?(shift)
     }
 
+    private var isInMultiSelection: Bool {
+        (actionTargetsProvider?().count ?? 1) > 1
+    }
+
     public override func rightMouseDown(with event: NSEvent) {
-        onSelect?()
+        // Right-clicking a card in the multi-selection keeps the selection for the bulk actions.
+        if !(isSelected && isInMultiSelection) { onSelect?() }
+        let targets = actionTargetsProvider?() ?? [item]
+        if targets.count > 1 {
+            showBulkMenu(for: targets, with: event)
+            return
+        }
         let menu = NSMenu()
         let pasteItem = NSMenuItem(title: "Paste", action: #selector(menuPaste), keyEquivalent: "")
         pasteItem.target = self
@@ -1069,20 +1095,7 @@ public final class ClipCardView: FirstClickView {
             menu.addItem(clearItem)
         }
 
-        let boards = pinboardsProvider?() ?? []
-        if !boards.isEmpty {
-            let sub = NSMenu()
-            for board in boards {
-                let mi = NSMenuItem(title: board.name, action: #selector(menuTogglePinboard(_:)), keyEquivalent: "")
-                mi.target = self
-                mi.representedObject = board.id
-                mi.state = item.pinboardIDs.contains(board.id) ? .on : .off
-                sub.addItem(mi)
-            }
-            let pinRoot = NSMenuItem(title: "Pinboards", action: nil, keyEquivalent: "")
-            pinRoot.submenu = sub
-            menu.addItem(pinRoot)
-        }
+        addPinboardItems(to: menu, targets: [item], allowsReorder: true)
 
         menu.addItem(.separator())
         let delItem = NSMenuItem(title: "Delete", action: #selector(menuDelete), keyEquivalent: "")
@@ -1090,6 +1103,70 @@ public final class ClipCardView: FirstClickView {
         menu.addItem(delItem)
 
         NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    /// Actions that apply to every selected clip at once.
+    private func showBulkMenu(for targets: [ClipItem], with event: NSEvent) {
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector) {
+            let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            entry.target = self
+            menu.addItem(entry)
+        }
+        add("Paste \(targets.count) Items", #selector(menuPaste))
+        add("Paste \(targets.count) Items as Plain Text", #selector(menuPastePlain))
+        add("Copy \(targets.count) Items", #selector(menuCopy))
+        menu.addItem(.separator())
+        addPinboardItems(to: menu, targets: targets, allowsReorder: false)
+        menu.addItem(.separator())
+        add("Delete \(targets.count) Items", #selector(menuDelete))
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    /// "Pinboards" toggles membership; inside a pinboard tab, "Move Left", "Move Right" and "Move to Pinboard" follow.
+    private func addPinboardItems(to menu: NSMenu, targets: [ClipItem], allowsReorder: Bool) {
+        let boards = pinboardsProvider?() ?? []
+        guard !boards.isEmpty else { return }
+        let sub = NSMenu()
+        for board in boards {
+            let mi = NSMenuItem(title: board.name, action: #selector(menuTogglePinboard(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = board.id
+            let pinned = targets.filter { $0.pinboardIDs.contains(board.id) }.count
+            mi.state = pinned == 0 ? .off : (pinned == targets.count ? .on : .mixed)
+            sub.addItem(mi)
+        }
+        let pinRoot = NSMenuItem(title: "Pinboards", action: nil, keyEquivalent: "")
+        pinRoot.submenu = sub
+        menu.addItem(pinRoot)
+
+        guard let activeID = activePinboardProvider?() else { return }
+        if allowsReorder, onMoveInPinboard != nil {
+            let left = NSMenuItem(title: "Move Left", action: #selector(menuMoveLeft), keyEquivalent: "")
+            left.target = self
+            menu.addItem(left)
+            let right = NSMenuItem(title: "Move Right", action: #selector(menuMoveRight), keyEquivalent: "")
+            right.target = self
+            menu.addItem(right)
+        }
+        let others = boards.filter { $0.id != activeID }
+        guard onMoveToPinboard != nil, !others.isEmpty else { return }
+        let moveMenu = NSMenu()
+        for board in others {
+            let mi = NSMenuItem(title: board.name, action: #selector(menuMoveToPinboard(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = board.id
+            moveMenu.addItem(mi)
+        }
+        let moveRoot = NSMenuItem(title: "Move to Pinboard", action: nil, keyEquivalent: "")
+        moveRoot.submenu = moveMenu
+        menu.addItem(moveRoot)
+    }
+
+    @objc private func menuMoveLeft() { onMoveInPinboard?(-1) }
+    @objc private func menuMoveRight() { onMoveInPinboard?(1) }
+    @objc private func menuMoveToPinboard(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? String { onMoveToPinboard?(id) }
     }
 
     private var canEditContent: Bool {
