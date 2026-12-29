@@ -42,7 +42,7 @@ final class PinboardEditorController: NSObject, NSTextFieldDelegate {
         addField.delegate = self
         addField.translatesAutoresizingMaskIntoConstraints = false
 
-        let addButton = squareButton(title: "+", tooltip: "Add pinboard")
+        let addButton = squareButton(symbol: "plus", tooltip: "Add pinboard")
         addButton.target = self
         addButton.action = #selector(addPinboard)
 
@@ -117,19 +117,19 @@ final class PinboardEditorController: NSObject, NSTextFieldDelegate {
         name.identifier = NSUserInterfaceItemIdentifier(board.id)
         name.translatesAutoresizingMaskIntoConstraints = false
 
-        let up = squareButton(title: "↑", tooltip: "Move up")
+        let up = squareButton(symbol: "arrow.up", tooltip: "Move up")
         up.identifier = NSUserInterfaceItemIdentifier(board.id)
         up.target = self
         up.action = #selector(moveUp(_:))
         up.isEnabled = index > 0
 
-        let down = squareButton(title: "↓", tooltip: "Move down")
+        let down = squareButton(symbol: "arrow.down", tooltip: "Move down")
         down.identifier = NSUserInterfaceItemIdentifier(board.id)
         down.target = self
         down.action = #selector(moveDown(_:))
         down.isEnabled = index < count - 1
 
-        let del = squareButton(title: "✕", tooltip: "Delete pinboard")
+        let del = squareButton(symbol: "xmark", tooltip: "Delete pinboard")
         del.identifier = NSUserInterfaceItemIdentifier(board.id)
         del.target = self
         del.action = #selector(deleteBoard(_:))
@@ -155,14 +155,15 @@ final class PinboardEditorController: NSObject, NSTextFieldDelegate {
         return row
     }
 
-    private func squareButton(title: String, tooltip: String) -> NSButton {
-        let b = NSButton(title: title, target: nil, action: nil)
+    private func squareButton(symbol: String, tooltip: String) -> NSButton {
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
+        let b = NSButton(image: image ?? NSImage(), target: nil, action: nil)
         b.bezelStyle = .regularSquare
         b.isBordered = false
         b.wantsLayer = true
         b.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
         b.layer?.cornerRadius = 6
-        b.font = NordTheme.sansFont(size: 12, weight: .semibold)
         b.contentTintColor = NordTheme.primaryText
         b.toolTip = tooltip
         b.translatesAutoresizingMaskIntoConstraints = false
