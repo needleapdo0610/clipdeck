@@ -107,6 +107,12 @@ public final class ClipCardView: FirstClickView {
     weak var dragDelegate: ClipDragDelegate?
     var isDragPlaceholder = false
     var placeholderOverlay: NSView?
+    public var isMultiSelected: Bool = false {
+        didSet { updateBorderAndFill() }
+    }
+    private let multiSelectBadge = NSImageView()
+    private let specularLine = CALayer()
+    private var isPressed = false
     private var dragStartPoint: NSPoint?
     private var didStartDrag = false
     private var pendingClickPaste: Bool?
@@ -129,7 +135,23 @@ public final class ClipCardView: FirstClickView {
             { let c = heightAnchor.constraint(equalToConstant: Self.cardSize.height); c.priority = .defaultLow; return c }()
         ])
 
+        layer?.masksToBounds = false
+        layer?.addSublayer(specularLine)
+
+        multiSelectBadge.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: "Selected")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+        multiSelectBadge.contentTintColor = NordTheme.appleBlue
+        multiSelectBadge.isHidden = true
+        multiSelectBadge.translatesAutoresizingMaskIntoConstraints = false
+
         buildLayout()
+        addSubview(multiSelectBadge)
+        NSLayoutConstraint.activate([
+            multiSelectBadge.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            multiSelectBadge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            multiSelectBadge.widthAnchor.constraint(equalToConstant: 18),
+            multiSelectBadge.heightAnchor.constraint(equalToConstant: 18)
+        ])
         updateBorderAndFill()
     }
 
@@ -143,7 +165,16 @@ public final class ClipCardView: FirstClickView {
 
     public override func layout() {
         super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        specularLine.frame = CGRect(x: 12, y: bounds.height - 1.0, width: max(0, bounds.width - 24), height: 0.75)
+        CATransaction.commit()
         updateTextFade()
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateBorderAndFill()
     }
 
     /// Fades the last lines of a text card when the text is longer than the card shows.
@@ -233,10 +264,10 @@ public final class ClipCardView: FirstClickView {
         do {
             let shortcutPill = FirstClickView()
             shortcutPill.wantsLayer = true
-            shortcutPill.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+            shortcutPill.layer?.backgroundColor = NordTheme.badgeFill.cgColor
             shortcutPill.layer?.cornerRadius = 5
             shortcutPill.layer?.borderWidth = 0.5
-            shortcutPill.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+            shortcutPill.layer?.borderColor = NordTheme.hairline.cgColor
             shortcutPill.translatesAutoresizingMaskIntoConstraints = false
 
             let sc = NSTextField(labelWithString: "⌘\(index + 1)")
@@ -370,10 +401,10 @@ public final class ClipCardView: FirstClickView {
         footer.addSubview(quickActionsStack)
 
         locationPill.wantsLayer = true
-        locationPill.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+        locationPill.layer?.backgroundColor = NordTheme.badgeFill.cgColor
         locationPill.layer?.cornerRadius = 5
         locationPill.layer?.borderWidth = 0.5
-        locationPill.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        locationPill.layer?.borderColor = NordTheme.hairline.cgColor
         locationPill.translatesAutoresizingMaskIntoConstraints = false
         locationPill.isHidden = true
         locationLabel.font = NordTheme.sansFont(size: 9.0, weight: .medium)
@@ -670,7 +701,7 @@ public final class ClipCardView: FirstClickView {
         swatch.layer?.cornerRadius = 9
         swatch.layer?.cornerCurve = .continuous
         swatch.layer?.borderWidth = 1
-        swatch.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        swatch.layer?.borderColor = NordTheme.cardBorderIdle.cgColor
         if let parsed = ColorParser.parse(item.textContent) {
             swatch.layer?.backgroundColor = NSColor(
                 calibratedRed: parsed.red,
@@ -719,11 +750,11 @@ public final class ClipCardView: FirstClickView {
     private func buildCodeBody() -> NSView {
         let box = NSView()
         box.wantsLayer = true
-        box.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.28).cgColor
+        box.layer?.backgroundColor = NordTheme.codeWellFill.cgColor
         box.layer?.cornerRadius = 9
         box.layer?.cornerCurve = .continuous
         box.layer?.borderWidth = 0.75
-        box.layer?.borderColor = NSColor.white.withAlphaComponent(0.08).cgColor
+        box.layer?.borderColor = NordTheme.hairline.cgColor
 
         let rawPreview = maskSecrets ? SecretMasker.maskPreview(item.textContent).display : item.textContent
         let snippet = String(rawPreview.prefix(380))
@@ -827,9 +858,9 @@ public final class ClipCardView: FirstClickView {
         container.layer?.cornerRadius = 9
         container.layer?.cornerCurve = .continuous
         container.layer?.masksToBounds = true
-        container.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.24).cgColor
+        container.layer?.backgroundColor = NordTheme.codeWellFill.cgColor
         container.layer?.borderWidth = 0.75
-        container.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        container.layer?.borderColor = NordTheme.hairline.cgColor
 
         let imgView = NSImageView()
         previewImageView = imgView
@@ -1012,20 +1043,40 @@ public final class ClipCardView: FirstClickView {
         isHovered = true
         updateBorderAndFill()
         updateLabelRow()
+        animateHoverTransform(lifted: true)
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.12
+            ctx.duration = 0.14
             quickActionsStack.animator().alphaValue = 1.0
         }
     }
 
     public override func mouseExited(with event: NSEvent) {
         isHovered = false
+        isPressed = false
         updateBorderAndFill()
         updateLabelRow()
+        animateHoverTransform(lifted: false)
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.12
+            ctx.duration = 0.14
             if !isShowingCopied && !isSelected { quickActionsStack.animator().alphaValue = 0.0 }
         }
+    }
+
+    private func animateHoverTransform(lifted: Bool) {
+        guard let layer else { return }
+        let target: CGFloat = lifted ? 2.0 : 0.0
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.transform = CATransform3DMakeTranslation(0, target, 0)
+            CATransaction.commit()
+            return
+        }
+        let spring = NordTheme.spring(keyPath: "transform.translation.y", stiffness: 260, damping: 21)
+        spring.fromValue = layer.presentation()?.value(forKeyPath: "transform.translation.y") ?? (lifted ? 0.0 : 2.0)
+        spring.toValue = target
+        layer.transform = CATransform3DMakeTranslation(0, target, 0)
+        layer.add(spring, forKey: "cardHoverLift")
     }
 
     public override func mouseDown(with event: NSEvent) {
@@ -1284,18 +1335,34 @@ public final class ClipCardView: FirstClickView {
     }
 
     private func updateBorderAndFill() {
-        if isSelected {
-            layer?.backgroundColor = NordTheme.cardSelected.cgColor
-            layer?.borderColor = NordTheme.cardBorderSelected.cgColor
-            layer?.borderWidth = 1.4
-        } else if isHovered {
-            layer?.backgroundColor = NordTheme.cardHover.cgColor
-            layer?.borderColor = NordTheme.cardBorderHover.cgColor
-            layer?.borderWidth = 1.0
-        } else {
-            layer?.backgroundColor = NordTheme.cardIdle.cgColor
-            layer?.borderColor = NordTheme.cardBorderIdle.cgColor
-            layer?.borderWidth = 1.0
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            specularLine.backgroundColor = NordTheme.specularTop.cgColor
+            multiSelectBadge.isHidden = !isMultiSelected
+            multiSelectBadge.contentTintColor = NordTheme.appleBlue
+
+            layer?.shadowColor = NordTheme.shadowTint.cgColor
+            if isSelected || isMultiSelected {
+                layer?.backgroundColor = NordTheme.cardSelected.cgColor
+                layer?.borderColor = NordTheme.cardBorderSelected.cgColor
+                layer?.borderWidth = 2.0
+                layer?.shadowOpacity = 0.28
+                layer?.shadowRadius = 10
+                layer?.shadowOffset = CGSize(width: 0, height: -3)
+            } else if isHovered {
+                layer?.backgroundColor = NordTheme.cardHover.cgColor
+                layer?.borderColor = NordTheme.cardBorderHover.cgColor
+                layer?.borderWidth = 1.0
+                layer?.shadowOpacity = 0.34
+                layer?.shadowRadius = 12
+                layer?.shadowOffset = CGSize(width: 0, height: -4)
+            } else {
+                layer?.backgroundColor = NordTheme.cardIdle.cgColor
+                layer?.borderColor = NordTheme.cardBorderIdle.cgColor
+                layer?.borderWidth = 1.0
+                layer?.shadowOpacity = 0.16
+                layer?.shadowRadius = 6
+                layer?.shadowOffset = CGSize(width: 0, height: -2)
+            }
         }
     }
 }
