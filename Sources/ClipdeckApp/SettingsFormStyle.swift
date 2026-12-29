@@ -32,9 +32,9 @@ enum SettingsStyle {
     static let columnGap: CGFloat = 16
     static let controlWidth: CGFloat = 280
     static let helperMaxWidth: CGFloat = 420
-    static let rowHeight: CGFloat = 44
+    static let rowHeight: CGFloat = 38
     static let sectionRadius: CGFloat = 14
-    static let sectionPadding: CGFloat = 16
+    static let sectionPadding: CGFloat = 12
     static let innerRadius: CGFloat = sectionRadius - 8
     static let windowInset: CGFloat = 16
 }
@@ -55,7 +55,7 @@ final class SettingsSectionView: NSView {
         header.translatesAutoresizingMaskIntoConstraints = false
         rows.orientation = .vertical
         rows.alignment = .leading
-        rows.spacing = 4
+        rows.spacing = 0
         rows.translatesAutoresizingMaskIntoConstraints = false
         let pad = SettingsStyle.sectionPadding
         addSubview(rows)
@@ -106,50 +106,85 @@ final class SettingsSectionView: NSView {
     }
 
     func add(_ view: NSView) {
+        let isFootnote = view is SettingsFootnoteRowView
+        if !rows.arrangedSubviews.isEmpty && !isFootnote {
+            let sep = AdaptiveFillView(fill: NordTheme.hairline)
+            sep.translatesAutoresizingMaskIntoConstraints = false
+            rows.addArrangedSubview(sep)
+            NSLayoutConstraint.activate([
+                sep.widthAnchor.constraint(equalTo: rows.widthAnchor),
+                sep.heightAnchor.constraint(equalToConstant: 1),
+            ])
+        }
         rows.addArrangedSubview(view)
         view.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true
     }
 }
 
+/// Marker subclass so SettingsSectionView omits a separator line above footnote helper rows.
+final class SettingsFootnoteRowView: NSView {}
+
 enum SettingsForm {
     static func label(_ text: String) -> NSTextField {
-        let l = NSTextField(labelWithString: text)
-        l.alignment = .right
+        let clean = text.hasSuffix(":") ? String(text.dropLast()) : text
+        let l = NSTextField(labelWithString: clean)
+        l.alignment = .left
         l.font = SettingsStyle.bodyFont
         l.textColor = SettingsStyle.primaryText
         l.lineBreakMode = .byTruncatingTail
         l.translatesAutoresizingMaskIntoConstraints = false
-        l.widthAnchor.constraint(equalToConstant: SettingsStyle.labelWidth).isActive = true
         return l
     }
 
-    /// One form row: right-aligned label column, controls starting on the control column.
-    /// A nil label leaves the label column empty so the controls still start in the control column.
+    /// Native macOS 27 grouped settings row: title left-aligned, control(s) right-aligned.
     static func row(_ label: String?, _ controls: [NSView], height: CGFloat = SettingsStyle.rowHeight) -> NSView {
         let row = NSView()
         row.translatesAutoresizingMaskIntoConstraints = false
-        let l = self.label(label ?? "")
-        row.addSubview(l)
+
+        var resolvedTitle = label
+        if resolvedTitle == nil, controls.count == 1, let cb = controls[0] as? NSButton, !cb.title.isEmpty {
+            resolvedTitle = cb.title
+            cb.title = ""
+        } else if resolvedTitle != nil, controls.count == 1, let cb = controls[0] as? NSButton, !cb.title.isEmpty {
+            resolvedTitle = cb.title
+            cb.title = ""
+        }
+
         let group = NSStackView(views: controls)
         group.orientation = .horizontal
         group.alignment = .centerY
         group.spacing = 8
         group.translatesAutoresizingMaskIntoConstraints = false
         row.addSubview(group)
-        NSLayoutConstraint.activate([
-            row.heightAnchor.constraint(greaterThanOrEqualToConstant: height),
-            l.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-            l.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-            group.leadingAnchor.constraint(equalTo: l.trailingAnchor, constant: SettingsStyle.columnGap),
-            group.trailingAnchor.constraint(lessThanOrEqualTo: row.trailingAnchor),
-            group.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-            group.topAnchor.constraint(greaterThanOrEqualTo: row.topAnchor, constant: 2),
-            group.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor, constant: -2),
-        ])
+
+        if let title = resolvedTitle, !title.isEmpty {
+            let l = self.label(title)
+            l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            row.addSubview(l)
+            NSLayoutConstraint.activate([
+                row.heightAnchor.constraint(greaterThanOrEqualToConstant: height),
+                l.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 4),
+                l.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                l.trailingAnchor.constraint(lessThanOrEqualTo: group.leadingAnchor, constant: -12),
+                group.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -4),
+                group.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                group.topAnchor.constraint(greaterThanOrEqualTo: row.topAnchor, constant: 4),
+                group.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor, constant: -4),
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                row.heightAnchor.constraint(greaterThanOrEqualToConstant: height),
+                group.leadingAnchor.constraint(greaterThanOrEqualTo: row.leadingAnchor, constant: 4),
+                group.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -4),
+                group.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                group.topAnchor.constraint(greaterThanOrEqualTo: row.topAnchor, constant: 4),
+                group.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor, constant: -4),
+            ])
+        }
         return row
     }
 
-    /// Helper text under the control column, secondary grey, capped at the helper max width.
+    /// Footnote helper text below a row, left-aligned, secondary grey.
     static func helper(_ text: String) -> (row: NSView, label: NSTextField) {
         let h = NSTextField(wrappingLabelWithString: text)
         h.font = SettingsStyle.helperFont
@@ -159,35 +194,30 @@ enum SettingsForm {
     }
 
     static func helperView(_ view: NSView) -> NSView {
-        let row = NSView()
+        let row = SettingsFootnoteRowView()
         row.translatesAutoresizingMaskIntoConstraints = false
         view.translatesAutoresizingMaskIntoConstraints = false
         row.addSubview(view)
-        let leading = SettingsStyle.labelWidth + SettingsStyle.columnGap
-        let width = view.widthAnchor.constraint(equalToConstant: SettingsStyle.helperMaxWidth)
-        width.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            view.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: leading),
-            view.trailingAnchor.constraint(lessThanOrEqualTo: row.trailingAnchor),
-            view.widthAnchor.constraint(lessThanOrEqualToConstant: SettingsStyle.helperMaxWidth),
-            width,
-            view.topAnchor.constraint(equalTo: row.topAnchor, constant: 2),
-            view.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -6),
+            view.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 4),
+            view.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -4),
+            view.topAnchor.constraint(equalTo: row.topAnchor, constant: 0),
+            view.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -8),
         ])
         return row
     }
 
-    /// A block filling the control column.
+    /// Full-width block inside a grouped card (privacy bundle list, MCP snippet, client list).
     static func controlBlock(_ view: NSView) -> NSView {
-        let row = NSView()
+        let row = SettingsFootnoteRowView()
         row.translatesAutoresizingMaskIntoConstraints = false
         view.translatesAutoresizingMaskIntoConstraints = false
         row.addSubview(view)
         NSLayoutConstraint.activate([
-            view.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: SettingsStyle.labelWidth + SettingsStyle.columnGap),
-            view.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-            view.topAnchor.constraint(equalTo: row.topAnchor, constant: 4),
-            view.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -4),
+            view.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: 4),
+            view.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -4),
+            view.topAnchor.constraint(equalTo: row.topAnchor, constant: 6),
+            view.bottomAnchor.constraint(equalTo: row.bottomAnchor, constant: -8),
         ])
         return row
     }
@@ -202,11 +232,13 @@ enum SettingsForm {
 final class SettingsTextBox: NSView {
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
-        layer?.cornerRadius = SettingsStyle.innerRadius
-        layer?.cornerCurve = .continuous
-        layer?.backgroundColor = SettingsStyle.fieldSurface.cgColor
-        layer?.borderWidth = 1
-        layer?.borderColor = SettingsStyle.fieldBorder.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.cornerRadius = SettingsStyle.innerRadius
+            layer?.cornerCurve = .continuous
+            layer?.backgroundColor = SettingsStyle.fieldSurface.cgColor
+            layer?.borderWidth = 1
+            layer?.borderColor = SettingsStyle.fieldBorder.cgColor
+        }
     }
 }
 
