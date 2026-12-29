@@ -12,14 +12,34 @@ public final class ClipCardView: FirstClickView {
     private let maskSecrets: Bool
 
     private var isHovered = false
+    private var isOnscreen = false
+    private weak var previewImageView: NSImageView?
+    private weak var textLabel: NSTextField?
+    private weak var textContainer: NSView?
+    private weak var pasteButton: CardActionButton?
+    private weak var moreButton: NSView?
+
+    /// GIFs animate only while their card is on screen.
+    public func setOnscreen(_ onscreen: Bool) {
+        isOnscreen = onscreen
+        guard item.isGIF, let previewImageView else { return }
+        previewImageView.animates = onscreen && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
     private var tracking: NSTrackingArea?
     private let quickActionsStack = NSStackView()
-    private let copyButton = CircularGlassButton(symbolName: "doc.on.doc", size: 20, iconPointSize: 9.5, tooltip: "Copy to clipboard")
     private var copyFeedbackGeneration = 0
     private var isShowingCopied = false
 
     public var isSelected: Bool = false {
-        didSet { updateBorderAndFill() }
+        didSet {
+            updateBorderAndFill()
+            updateActionsVisibility()
+        }
+    }
+
+    private func updateActionsVisibility() {
+        let visible = isHovered || isSelected || isShowingCopied
+        quickActionsStack.alphaValue = visible ? 1 : 0
     }
 
     public var onSelect: (() -> Void)?
@@ -35,6 +55,9 @@ public final class ClipCardView: FirstClickView {
     public var pinboardsProvider: (() -> [Pinboard])?
     public var onEditLabels: (() -> Void)?
     public var onClearLabels: (() -> Void)?
+    /// Saves a title edited inline on the card (keywords unchanged).
+    public var onSaveTitle: ((String?) -> Void)?
+    private var titleField: NSTextField?
 
     /// Set by the drawer for cards in a pinboard tab: unlabeled cards offer "Add title" on hover.
     public var showsAddTitleAffordance: Bool = false {
@@ -90,6 +113,29 @@ public final class ClipCardView: FirstClickView {
         shortcutPill?.isHidden = newIndex >= 9
     }
 
+    public override func layout() {
+        super.layout()
+        updateTextFade()
+    }
+
+    /// Fades the last lines of a text card when the text is longer than the card shows.
+    private func updateTextFade() {
+        guard let label = textLabel, let container = textContainer, container.bounds.height > 0 else { return }
+        let full = label.attributedStringValue.boundingRect(
+            with: NSSize(width: label.bounds.width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        ).height
+        container.wantsLayer = true
+        guard full > label.bounds.height + 1 else { container.layer?.mask = nil; return }
+        let gradient = CAGradientLayer()
+        gradient.frame = container.bounds
+        gradient.colors = [NSColor.black.cgColor, NSColor.black.cgColor, NSColor.clear.cgColor]
+        gradient.locations = [0, 0.72, 1]
+        gradient.startPoint = CGPoint(x: 0.5, y: 1)
+        gradient.endPoint = CGPoint(x: 0.5, y: 0)
+        container.layer?.mask = gradient
+    }
+
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     private func buildLayout() {
@@ -102,8 +148,7 @@ public final class ClipCardView: FirstClickView {
         let badgePill = NSView()
         self.badgePill = badgePill
         badgePill.wantsLayer = true
-        badgePill.layer?.backgroundColor = accent.withAlphaComponent(0.14).cgColor
-        badgePill.layer?.cornerRadius = 6
+        badgePill.layer?.backgroundColor = NSColor.clear.cgColor
         badgePill.translatesAutoresizingMaskIntoConstraints = false
         let badgeIcon = NSImageView()
         badgeIcon.image = NSImage(systemSymbolName: item.badgeSymbolName, accessibilityDescription: nil)?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
@@ -230,7 +275,7 @@ public final class ClipCardView: FirstClickView {
         // Body
         let contentBody = buildBodyView()
         let body: NSView
-        if item.kind == .text || item.kind == .link || item.kind == .code {
+        if item.kind == .code {
             let frame = NSView()
             frame.wantsLayer = true
             frame.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.16).cgColor
@@ -264,7 +309,7 @@ public final class ClipCardView: FirstClickView {
         footerView = footer
         footer.translatesAutoresizingMaskIntoConstraints = false
 
-        let statsLabel = NSTextField(labelWithString: item.statsSummary)
+        let statsLabel = NSTextField(labelWithString: item.kind == .link ? "" : item.statsSummary)
         statsLabelView = statsLabel
         statsLabel.font = NordTheme.monoFont(size: 9.5, weight: .regular)
         statsLabel.textColor = NordTheme.mutedText
@@ -280,26 +325,18 @@ public final class ClipCardView: FirstClickView {
         quickActionsStack.alphaValue = 0.0
         quickActionsStack.translatesAutoresizingMaskIntoConstraints = false
 
-        let transformBtn = CircularGlassButton(symbolName: "wand.and.stars", size: 20, iconPointSize: 9.5, tooltip: "Transform (⌘K)")
-        transformBtn.onClick = { [weak self] in self?.onTransform?() }
-        let previewBtn = CircularGlassButton(symbolName: "eye", size: 20, iconPointSize: 9.5, tooltip: "Quick Preview (Space)")
-        previewBtn.onClick = { [weak self] in self?.onPreview?() }
-        copyButton.onClick = { [weak self] in self?.onCopy?() }
-        quickActionsStack.addArrangedSubview(copyButton)
-        if item.kind == .image {
-            let edit = CircularGlassButton(symbolName: "pencil", size: 20, iconPointSize: 9.5, tooltip: "Edit / Annotate")
-            edit.onClick = { [weak self] in self?.onEditImage?() }
-            let ocr = CircularGlassButton(symbolName: "text.viewfinder", size: 20, iconPointSize: 9.5, tooltip: "Copy Text (OCR)")
-            ocr.onClick = { [weak self] in self?.onOCRImage?() }
-            quickActionsStack.addArrangedSubview(edit); quickActionsStack.addArrangedSubview(ocr)
+        let pasteBtn = CardActionButton(title: "Paste", symbolName: "arrow.turn.down.left", primary: true, tooltip: "Paste (↩)")
+        pasteBtn.onClick = { [weak self] in self?.onPaste?(false) }
+        let moreBtn = CardActionButton(title: nil, symbolName: "ellipsis", primary: false, tooltip: "More actions")
+        moreBtn.onClick = { [weak self, weak moreBtn] in
+            guard let self, let moreBtn else { return }
+            self.showMoreActions(from: moreBtn)
         }
-        quickActionsStack.addArrangedSubview(transformBtn)
-        quickActionsStack.addArrangedSubview(previewBtn)
-        if item.openableURL != nil {
-            let openBtn = CircularGlassButton(symbolName: "arrow.up.right.square", size: 20, iconPointSize: 9.5, tooltip: "Open in Browser (⌘O)")
-            openBtn.onClick = { [weak self] in self?.onOpen?() }
-            quickActionsStack.addArrangedSubview(openBtn)
-        }
+        quickActionsStack.spacing = 6
+        quickActionsStack.addArrangedSubview(pasteBtn)
+        quickActionsStack.addArrangedSubview(moreBtn)
+        self.pasteButton = pasteBtn
+        self.moreButton = moreBtn
 
         footer.addSubview(statsLabel)
         footer.addSubview(quickActionsStack)
@@ -322,7 +359,7 @@ public final class ClipCardView: FirstClickView {
         }
 
         NSLayoutConstraint.activate([
-            footer.heightAnchor.constraint(equalToConstant: 20),
+            footer.heightAnchor.constraint(equalToConstant: 28),
             statsLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
             statsLabel.trailingAnchor.constraint(lessThanOrEqualTo: quickActionsStack.leadingAnchor, constant: -8),
             quickActionsStack.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
@@ -397,14 +434,15 @@ public final class ClipCardView: FirstClickView {
         addTitleHint.isHidden = true
         addTitleHint.toolTip = "Add a title and keywords (⌘R)"
         addTitleHint.addSubview(hintLabel)
-        addSubview(addTitleHint, positioned: .above, relativeTo: footerView)
+        addSubview(addTitleHint, positioned: .above, relativeTo: nil)
         NSLayoutConstraint.activate([
             hintLabel.leadingAnchor.constraint(equalTo: addTitleHint.leadingAnchor, constant: 5),
             hintLabel.trailingAnchor.constraint(equalTo: addTitleHint.trailingAnchor, constant: -5),
             hintLabel.centerYAnchor.constraint(equalTo: addTitleHint.centerYAnchor),
-            addTitleHint.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
-            addTitleHint.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: -5),
-            addTitleHint.heightAnchor.constraint(equalToConstant: Self.chipRowHeight)
+            addTitleHint.centerYAnchor.constraint(equalTo: badgePill.centerYAnchor),
+            addTitleHint.leadingAnchor.constraint(equalTo: badgePill.leadingAnchor),
+            addTitleHint.trailingAnchor.constraint(lessThanOrEqualTo: rightStack.leadingAnchor, constant: -6),
+            addTitleHint.heightAnchor.constraint(equalToConstant: 20)
         ])
 
         updateLabelRow()
@@ -486,9 +524,8 @@ public final class ClipCardView: FirstClickView {
         let showHint = showsAddTitleAffordance && !item.hasLabels
         let hintVisible = showHint && isHovered
         addTitleHint.isHidden = !hintVisible
-        // The hint sits where the footer stats are, so hide them while it shows.
-        statsLabelView?.isHidden = hintVisible
-        pinIconView?.isHidden = hintVisible
+        // The hint covers the header's type label; the footer stays as it is.
+        badgePill?.alphaValue = hintVisible ? 0 : 1
         guard item.kind != .image else { return }
         let reserve = chipRow != nil
         if reserve {
@@ -507,6 +544,54 @@ public final class ClipCardView: FirstClickView {
         let point = convert(event.locationInWindow, from: nil)
         let areas = [badgePill, chipRow, addTitleHint].compactMap { $0 }.filter { !$0.isHidden }
         return areas.contains { $0.convert($0.bounds, to: self).contains(point) }
+    }
+
+    private func isKeywordArea(_ event: NSEvent) -> Bool {
+        guard let chipRow, !chipRow.isHidden else { return false }
+        return chipRow.convert(chipRow.bounds, to: self).contains(convert(event.locationInWindow, from: nil))
+    }
+
+    private func beginTitleEdit(save: @escaping (String?) -> Void) {
+        guard titleField == nil, let badgePill else { return }
+        let field = TitleEditField(string: item.displayCustomTitle ?? "")
+        field.font = NordTheme.sansFont(size: 11, weight: .semibold)
+        field.placeholderString = "Title"
+        field.isBordered = false
+        field.drawsBackground = true
+        field.backgroundColor = NSColor.white.withAlphaComponent(0.10)
+        field.textColor = NordTheme.primaryText
+        field.focusRingType = .none
+        field.wantsLayer = true
+        field.layer?.cornerRadius = 5
+        field.layer?.cornerCurve = .continuous
+        field.translatesAutoresizingMaskIntoConstraints = false
+        field.onFinish = { [weak self] text, commit in
+            guard let self else { return }
+            self.endTitleEdit()
+            if commit {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed != (self.item.displayCustomTitle ?? "") { save(trimmed.isEmpty ? nil : trimmed) }
+            }
+        }
+        addSubview(field)
+        NSLayoutConstraint.activate([
+            field.leadingAnchor.constraint(equalTo: badgePill.leadingAnchor),
+            field.centerYAnchor.constraint(equalTo: badgePill.centerYAnchor),
+            field.widthAnchor.constraint(equalToConstant: 140),
+            field.heightAnchor.constraint(equalToConstant: 20)
+        ])
+        badgePill.alphaValue = 0
+        addTitleHint.isHidden = true
+        titleField = field
+        window?.makeFirstResponder(field)
+        field.currentEditor()?.selectAll(nil)
+    }
+
+    private func endTitleEdit() {
+        titleField?.removeFromSuperview()
+        titleField = nil
+        updateLabelRow()
+        window?.makeFirstResponder(window?.contentView)
     }
 
     private func buildBodyView() -> NSView {
@@ -612,52 +697,76 @@ public final class ClipCardView: FirstClickView {
 
     private func buildLinkBody() -> NSView {
         let container = NSView()
+        let raw = item.textContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = URL(string: raw)
+        let host = (item.urlHost ?? url?.host ?? raw).replacingOccurrences(of: "www.", with: "")
 
-        let hostPill = NSView()
-        hostPill.wantsLayer = true
-        hostPill.layer?.backgroundColor = NordTheme.frostCyan.withAlphaComponent(0.14).cgColor
-        hostPill.layer?.cornerRadius = 8
-        hostPill.layer?.borderWidth = 0.75
-        hostPill.layer?.borderColor = NordTheme.frostCyan.withAlphaComponent(0.30).cgColor
-        hostPill.translatesAutoresizingMaskIntoConstraints = false
+        let favicon = FaviconView(host: url?.host ?? host)
+        favicon.translatesAutoresizingMaskIntoConstraints = false
 
-        let hostLabel = NSTextField(labelWithString: item.urlHost ?? item.title)
-        hostLabel.font = NordTheme.monoFont(size: 11, weight: .semibold)
-        hostLabel.textColor = NordTheme.frostCyan
+        let hostLabel = NSTextField(labelWithString: host)
+        hostLabel.font = NordTheme.sansFont(size: 11.5, weight: .medium)
+        hostLabel.textColor = NordTheme.secondaryText
         hostLabel.lineBreakMode = .byTruncatingTail
         hostLabel.translatesAutoresizingMaskIntoConstraints = false
-        hostPill.addSubview(hostLabel)
 
-        let urlLabel = NSTextField(wrappingLabelWithString: item.textContent)
-        urlLabel.font = NordTheme.monoFont(size: 10.5, weight: .regular)
-        urlLabel.textColor = NordTheme.primaryText.withAlphaComponent(0.84)
-        urlLabel.maximumNumberOfLines = 5
-        urlLabel.lineBreakMode = .byCharWrapping
-        urlLabel.cell?.wraps = true
-        urlLabel.cell?.isScrollable = false
-        urlLabel.cell?.truncatesLastVisibleLine = true
-        urlLabel.preferredMaxLayoutWidth = 212
-        urlLabel.translatesAutoresizingMaskIntoConstraints = false
+        let detail = NSTextField(wrappingLabelWithString: "")
+        detail.attributedStringValue = Self.linkDetail(raw: raw, url: url, host: host)
+        detail.maximumNumberOfLines = 3
+        detail.lineBreakMode = .byTruncatingTail
+        detail.cell?.wraps = true
+        detail.cell?.isScrollable = false
+        detail.cell?.truncatesLastVisibleLine = true
+        detail.preferredMaxLayoutWidth = 212
+        detail.translatesAutoresizingMaskIntoConstraints = false
 
-        container.addSubview(hostPill)
-        container.addSubview(urlLabel)
-
+        container.addSubview(favicon)
+        container.addSubview(hostLabel)
+        container.addSubview(detail)
         NSLayoutConstraint.activate([
-            hostLabel.leadingAnchor.constraint(equalTo: hostPill.leadingAnchor, constant: 8),
-            hostLabel.trailingAnchor.constraint(equalTo: hostPill.trailingAnchor, constant: -8),
-            hostLabel.topAnchor.constraint(equalTo: hostPill.topAnchor, constant: 4),
-            hostLabel.bottomAnchor.constraint(equalTo: hostPill.bottomAnchor, constant: -4),
+            favicon.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            favicon.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
+            favicon.widthAnchor.constraint(equalToConstant: 18),
+            favicon.heightAnchor.constraint(equalToConstant: 18),
 
-            hostPill.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
-            hostPill.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            hostPill.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor),
+            hostLabel.leadingAnchor.constraint(equalTo: favicon.trailingAnchor, constant: 8),
+            hostLabel.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor),
+            hostLabel.centerYAnchor.constraint(equalTo: favicon.centerYAnchor),
 
-            urlLabel.topAnchor.constraint(equalTo: hostPill.bottomAnchor, constant: 10),
-            urlLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            urlLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            urlLabel.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor)
+            detail.topAnchor.constraint(equalTo: favicon.bottomAnchor, constant: 10),
+            detail.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            detail.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            detail.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor)
         ])
         return container
+    }
+
+    /// The path (and query) of a link, with the path emphasized; falls back to the title when there is no path.
+    static func linkDetail(raw: String, url: URL?, host: String) -> NSAttributedString {
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 3
+        para.lineBreakMode = .byTruncatingTail
+        var path = ""
+        if let url {
+            path = url.path
+            if let q = url.query, !q.isEmpty { path += "?" + q }
+            if let f = url.fragment, !f.isEmpty { path += "#" + f }
+        }
+        if path.isEmpty || path == "/" {
+            // Nothing beyond the domain: don't repeat it.
+            let title = ""
+            return NSAttributedString(string: title, attributes: [
+                .font: NordTheme.monoFont(size: 11.5, weight: .regular),
+                .foregroundColor: NordTheme.secondaryText,
+                .paragraphStyle: para
+            ])
+        }
+        let decoded = path.removingPercentEncoding ?? path
+        return NSAttributedString(string: decoded, attributes: [
+            .font: NordTheme.sansFont(size: 13, weight: .semibold),
+            .foregroundColor: NordTheme.primaryText,
+            .paragraphStyle: para
+        ])
     }
 
     private func buildImageBody() -> NSView {
@@ -671,6 +780,7 @@ public final class ClipCardView: FirstClickView {
         container.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
 
         let imgView = NSImageView()
+        previewImageView = imgView
         imgView.imageScaling = .scaleProportionallyUpOrDown
         imgView.animates = item.isGIF
         imgView.translatesAutoresizingMaskIntoConstraints = false
@@ -688,9 +798,10 @@ public final class ClipCardView: FirstClickView {
             if !item.isGIF, let cached = MediaCache.shared.cachedThumbnail(path: path) {
                 imgView.image = cached
             } else if item.isGIF {
-                MediaCache.shared.loadThumbnail(path: path) { [weak imgView] img in
-                    imgView?.image = img
-                    imgView?.animates = true
+                MediaCache.shared.loadThumbnail(path: path) { [weak self, weak imgView] img in
+                    guard let self, let imgView else { return }
+                    imgView.image = img
+                    imgView.animates = self.isOnscreen && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
                 }
             } else {
                 MediaCache.shared.loadThumbnail(path: path) { [weak imgView] img in
@@ -751,10 +862,16 @@ public final class ClipCardView: FirstClickView {
         let container = NSView()
         let masked: (display: String, wasMasked: Bool) = maskSecrets ? SecretMasker.maskPreview(item.textContent) : (display: item.textContent, wasMasked: false)
 
-        let label = NSTextField(wrappingLabelWithString: String(masked.display.prefix(340)))
-        label.font = NordTheme.sansFont(size: 12.0, weight: .regular)
-        label.textColor = NordTheme.primaryText.withAlphaComponent(0.90)
-        label.maximumNumberOfLines = 6
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 4
+        para.lineBreakMode = .byWordWrapping
+        let label = NSTextField(wrappingLabelWithString: "")
+        label.attributedStringValue = NSAttributedString(string: String(masked.display.prefix(600)), attributes: [
+            .font: NordTheme.sansFont(size: 13, weight: .regular),
+            .foregroundColor: NordTheme.primaryText.withAlphaComponent(0.92),
+            .paragraphStyle: para
+        ])
+        label.maximumNumberOfLines = 7
         label.lineBreakMode = .byWordWrapping
         label.cell?.wraps = true
         label.cell?.isScrollable = false
@@ -769,6 +886,8 @@ public final class ClipCardView: FirstClickView {
             label.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             label.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor)
         ])
+        textLabel = label
+        textContainer = container
 
         if masked.wasMasked {
             let badge = NSTextField(labelWithString: "MASKED")
@@ -784,16 +903,39 @@ public final class ClipCardView: FirstClickView {
         return container
     }
 
+    private func showMoreActions(from anchor: NSView) {
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+        add("Copy  ⌘C", #selector(menuCopy))
+        if item.kind == .image {
+            add("Edit / Annotate", #selector(menuEditImage))
+            add("Copy Text (OCR)", #selector(menuOCRImage))
+        }
+        add("Transform  ⌘K", #selector(menuTransform))
+        add("Quick Preview  Space", #selector(menuPreview))
+        if item.openableURL != nil { add("Open in Browser  ⌘O", #selector(menuOpen)) }
+        menu.addItem(.separator())
+        add(item.hasLabels ? "Edit Title & Keywords  ⌘R" : "Add Title & Keywords  ⌘R", #selector(menuEditLabels))
+        add("Delete", #selector(menuDelete))
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 4), in: anchor)
+    }
+
+    @objc private func menuCopy() { onCopy?() }
+
     public func showCopied() {
         copyFeedbackGeneration += 1
         isShowingCopied = true
         let generation = copyFeedbackGeneration
-        copyButton.showCopied()
+        pasteButton?.showCopied()
         quickActionsStack.alphaValue = 1
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             guard let self, self.copyFeedbackGeneration == generation else { return }
             self.isShowingCopied = false
-            if !self.isHovered { self.quickActionsStack.alphaValue = 0 }
+            self.updateActionsVisibility()
         }
     }
 
@@ -823,17 +965,22 @@ public final class ClipCardView: FirstClickView {
         updateLabelRow()
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.12
-            if !isShowingCopied { quickActionsStack.animator().alphaValue = 0.0 }
+            if !isShowingCopied && !isSelected { quickActionsStack.animator().alphaValue = 0.0 }
         }
     }
 
     public override func mouseDown(with event: NSEvent) {
         // A single click on the badge or keywords opens the label editor instead of selecting or dragging;
         // a double click still pastes.
-        if event.clickCount == 1, let onEditLabels, isLabelArea(event) {
+        if event.clickCount == 1, isLabelArea(event), onSaveTitle != nil || onEditLabels != nil {
             dragStartPoint = nil
             pendingClickPaste = nil
-            onEditLabels()
+            // The title slot edits in place; keyword chips still open the full label editor.
+            if let onSaveTitle, !isKeywordArea(event) {
+                beginTitleEdit(save: onSaveTitle)
+            } else {
+                onEditLabels?()
+            }
             return
         }
         dragStartPoint = event.locationInWindow
