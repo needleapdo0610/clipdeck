@@ -581,6 +581,8 @@ class EditorBarButton: NSButton {
     override var focusRingType: NSFocusRingType { get { .none } set {} }
     override var acceptsFirstResponder: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { style == .toggle ? .checkBox : super.accessibilityRole() }
+    override func accessibilityValue() -> Any? { style == .toggle ? NSNumber(value: isActive) : super.accessibilityValue() }
 
     var primaryColor: NSColor = EditorPalette.primary
     private var titleFont: NSFont { .systemFont(ofSize: 12, weight: style == .primary ? .semibold : .medium) }

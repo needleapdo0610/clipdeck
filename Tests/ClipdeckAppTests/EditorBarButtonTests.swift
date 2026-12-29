@@ -102,8 +102,11 @@ struct EditorPaddingRowTests {
                 "editor chrome should not mix system bezels into the custom bars")
         let frame = try #require(views.compactMap { $0 as? EditorBarButton }.first { $0.toolTip == "Window frame" })
         #expect(!frame.isActive)
+        #expect(frame.accessibilityRole() == .checkBox)
+        #expect(frame.accessibilityValue() as? NSNumber == false)
         frame.performClick(nil)
         #expect(frame.isActive)
+        #expect(frame.accessibilityValue() as? NSNumber == true)
         frame.performClick(nil)
         #expect(!frame.isActive)
     }
