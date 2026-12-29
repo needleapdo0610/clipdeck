@@ -136,6 +136,11 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
 
     public var isVisible: Bool { state.isVisible && panel.isVisible }
 
+    /// The drawer window frame, for layout regression tests.
+    public var panelFrameForTesting: NSRect { panel.frame }
+    /// The drawer glass surface, for layout regression tests.
+    public var glassViewForTesting: NSView { glassView }
+
     private func configurePanel() {
         panel.level = .popUpMenu
         panel.isOpaque = false
@@ -614,7 +619,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         let width = min(visible.width - 28, 1520)
         let height = Self.baseHeight + (filterBarHeight?.constant ?? 0)
         let x = visible.midX - width / 2
-        let y = visible.minY + 14
+        let y = max(visible.minY, min(visible.minY + 14, visible.maxY - height))
         panel.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
     }
 
