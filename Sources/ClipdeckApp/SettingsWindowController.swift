@@ -211,9 +211,9 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
 
         let sectionMeta: [String: (id: String, symbol: String, color: NSColor)] = [
             "General": ("general", "gearshape.fill", NSColor.systemBlue),
-            "Screenshots & OCR": ("screenshots", "camera.viewfinder", NSColor.systemTeal),
+            "Screenshots & OCR": ("screenshots", "camera.fill", NSColor.systemTeal),
             "Translation": ("translation", "character.bubble.fill", NSColor.systemPurple),
-            "Accessibility": ("accessibility", "accessibility", NSColor.systemGreen),
+            "Accessibility": ("accessibility", "accessibility.fill", NSColor.systemGreen),
             "Privacy": ("privacy", "hand.raised.fill", NSColor.systemOrange),
             "Backup & Migration": ("backup", "externaldrive.fill.badge.timemachine", NSColor.systemIndigo),
             "Local MCP Server": ("mcp", "terminal.fill", NSColor.systemGray),
