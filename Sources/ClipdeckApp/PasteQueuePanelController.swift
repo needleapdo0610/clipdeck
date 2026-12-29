@@ -80,7 +80,7 @@ public final class PasteQueuePanelController: NSObject {
         countBadge.textColor = NordTheme.primaryText
         countBadge.alignment = .center
         countBadge.wantsLayer = true
-        countBadge.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.12).cgColor
+        countBadge.layer?.backgroundColor = NordTheme.pillContainerFill.cgColor
         countBadge.layer?.cornerRadius = 6
         countBadge.translatesAutoresizingMaskIntoConstraints = false
 
@@ -437,10 +437,11 @@ private final class QueueRowView: NSView {
     init(index: Int, entry: PasteQueueEntry) {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = NSColor(calibratedRed: 0.14, green: 0.15, blue: 0.18, alpha: 1.0).cgColor
-        layer?.cornerRadius = 8
+        layer?.backgroundColor = NordTheme.cardIdle.cgColor
+        layer?.cornerRadius = 10
+        layer?.cornerCurve = .continuous
         layer?.borderWidth = 0.5
-        layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        layer?.borderColor = NordTheme.hairline.cgColor
 
         let num = NSTextField(labelWithString: "\(index + 1)")
         num.font = NordTheme.monoFont(size: 10, weight: .semibold)

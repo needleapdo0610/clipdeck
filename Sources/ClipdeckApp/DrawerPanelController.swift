@@ -202,11 +202,11 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
 
         // Search Pill
         searchPill.wantsLayer = true
-        searchPill.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
+        searchPill.layer?.backgroundColor = NordTheme.pillContainerFill.cgColor
         searchPill.layer?.cornerRadius = 15
         searchPill.layer?.cornerCurve = .continuous
         searchPill.layer?.borderWidth = 1
-        searchPill.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
+        searchPill.layer?.borderColor = NordTheme.hairline.cgColor
         searchPill.translatesAutoresizingMaskIntoConstraints = false
 
         let searchIcon = NSImageView()
@@ -382,7 +382,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         // Bottom Keyboard Hint Bar
         let hintLabel = NSTextField(labelWithString: "⏎ Paste   ·   ⇧⏎ Plain   ·   ⌘1–9 Quick   ·   Space Preview   ·   ⌘F Search   ·   ⌘K Transform   ·   ⌘R Title   ·   ⌘E Edit   ·   ⌘N New   ·   ⌫ Delete   ·   Esc Close")
         hintLabel.font = NordTheme.monoFont(size: 9.5, weight: .regular)
-        hintLabel.textColor = NSColor.white.withAlphaComponent(0.36)
+        hintLabel.textColor = NordTheme.mutedText
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
 
         // Active search filters: one compact row under the top bar, shown only while a filter is set.
@@ -1242,6 +1242,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         if let card = slot.card, card.item == item {
             if card.index != index { card.updateIndex(index) }
             card.isSelected = isCardSelected(at: index)
+            card.isMultiSelected = state.isMultiSelecting && state.selectedClipIDs.contains(item.id)
             return card
         }
         let card: ClipCardView
@@ -1256,6 +1257,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             card = makeCard(item: item, index: index, maskSecrets: masked)
         }
         card.isSelected = isCardSelected(at: index)
+        card.isMultiSelected = state.isMultiSelecting && state.selectedClipIDs.contains(item.id)
         slot.attach(card)
         card.setOnscreen(true)
         return card
@@ -1269,6 +1271,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     private func refreshSelectionHighlight() {
         for (i, slot) in cardViews.enumerated() {
             slot.card?.isSelected = isCardSelected(at: i)
+            let multi = state.isMultiSelecting && i < clips.count && state.selectedClipIDs.contains(clips[i].id)
+            slot.card?.isMultiSelected = multi
         }
     }
 
@@ -2582,10 +2586,10 @@ private final class FilterChipView: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        layer?.backgroundColor = NordTheme.pillContainerFill.cgColor
         layer?.cornerRadius = 6
         layer?.borderWidth = 0.5
-        layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        layer?.borderColor = NordTheme.hairline.cgColor
         let label = NSTextField(labelWithString: title)
         label.font = NordTheme.sansFont(size: 10.5, weight: .medium)
         label.textColor = NordTheme.primaryText
