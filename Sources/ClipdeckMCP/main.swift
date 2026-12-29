@@ -8,9 +8,18 @@ func run() {
         exit(1)
     }
 
+    let token = ProcessInfo.processInfo.environment["CLIPDECK_MCP_TOKEN"]
+    let hasWritableClient = ClipdeckSettings.load().mcp.clients.contains { $0.isActive && $0.allowWrite }
+
     do {
-        let store = try DatabaseStore(path: dbURL.path, readOnly: true)
-        let server = MCPServer(store: store)
+        let store = try DatabaseStore(path: dbURL.path, readOnly: !hasWritableClient)
+        let server = MCPServer(
+            store: store,
+            clientToken: token,
+            credentialStore: KeychainMCPCredentialStore(),
+            accessSettingsProvider: { ClipdeckSettings.load().mcp },
+            ignoredBundleIDsProvider: { Set(ClipdeckSettings.load().ignoredBundleIDs) }
+        )
 
         while let line = readLine(strippingNewline: true) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)

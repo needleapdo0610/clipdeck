@@ -67,6 +67,10 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     private var axButtonRow: NSView?
     private let privacyBox = SettingsTextBox()
     private let mcpBox = SettingsTextBox()
+    private let mcpEnabledToggle = NSButton(checkboxWithTitle: "Enable local MCP server", target: nil, action: nil)
+    private let mcpLegacyToggle = NSButton(checkboxWithTitle: "Allow legacy unauthenticated read-only clients (migration)", target: nil, action: nil)
+    private let mcpClientsStack = NSStackView()
+    private let mcpCredentialStore = KeychainMCPCredentialStore()
 
     private func buildUI() {
         guard let content = window?.contentView else { return }
@@ -261,6 +265,18 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
 
         // MCP
         let mcp = SettingsSectionView(title: "Local MCP Server")
+        mcpEnabledToggle.target = self; mcpEnabledToggle.action = #selector(toggleMCPEnabled)
+        mcpEnabledToggle.state = settings.mcp.enabled ? .on : .off
+        mcpLegacyToggle.target = self; mcpLegacyToggle.action = #selector(toggleMCPLegacy)
+        mcpLegacyToggle.state = settings.mcp.allowLegacyUnauthenticated ? .on : .off
+        mcp.add(SettingsForm.row("Access:", [mcpEnabledToggle]))
+        mcp.add(SettingsForm.row("", [mcpLegacyToggle]))
+        mcp.add(SettingsForm.row("Clients:", [Self.glassButton("Add MCP Client…", target: self, action: #selector(addMCPClient))]))
+        mcpClientsStack.orientation = .vertical
+        mcpClientsStack.alignment = .leading
+        mcpClientsStack.spacing = 4
+        mcp.add(SettingsForm.controlBlock(mcpClientsStack))
+        refreshMCPClientsUI()
         mcp.add(SettingsForm.row("Configuration:", []))
         configureTextBox(mcpBox, scroll: false)
         let mcpLabel = NSTextField(wrappingLabelWithString: Self.mcpDisplaySnippet)
@@ -566,6 +582,89 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
             NSWorkspace.shared.open(url)
         }
         refreshAccessibilityStatus()
+    }
+
+
+    @objc private func toggleMCPEnabled() {
+        settings.mcp.enabled = (mcpEnabledToggle.state == .on)
+        settings.save()
+    }
+
+    @objc private func toggleMCPLegacy() {
+        settings.mcp.allowLegacyUnauthenticated = (mcpLegacyToggle.state == .on)
+        settings.save()
+    }
+
+    @objc private func addMCPClient() {
+        let alert = NSAlert()
+        alert.messageText = "New MCP Client"
+        alert.informativeText = "Issue a per-client credential stored in Keychain."
+        let nameField = NSTextField(frame: NSRect(x: 0, y: 28, width: 240, height: 22))
+        nameField.placeholderString = "Client name (e.g. Claude Code)"
+        let writeBox = NSButton(checkboxWithTitle: "Allow write tools (create pinboard / add item)", target: nil, action: nil)
+        writeBox.frame = NSRect(x: 0, y: 0, width: 280, height: 22)
+        let acc = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 54))
+        acc.addSubview(nameField); acc.addSubview(writeBox)
+        alert.accessoryView = acc
+        alert.addButton(withTitle: "Create")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            let (rec, token) = try MCPAccessManager.issueClient(
+                name: nameField.stringValue,
+                allowWrite: writeBox.state == .on,
+                settings: &settings.mcp,
+                store: mcpCredentialStore
+            )
+            settings.save()
+            let snippet = MCPAccessManager.clientConfigSnippet(binaryPath: "/Applications/Clipdeck.app/Contents/MacOS/clipdeck-mcp", token: token)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(snippet, forType: .string)
+            refreshMCPClientsUI()
+            let done = NSAlert()
+            done.messageText = "Client '\(rec.name)' Created"
+            done.informativeText = "The JSON config with its token has been copied to your clipboard."
+            done.runModal()
+        } catch {
+            let err = NSAlert(error: error)
+            err.runModal()
+        }
+    }
+
+    @objc private func revokeMCPClient(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        MCPAccessManager.revokeClient(id: id, settings: &settings.mcp, store: mcpCredentialStore)
+        settings.save()
+        refreshMCPClientsUI()
+    }
+
+    private func refreshMCPClientsUI() {
+        for v in mcpClientsStack.arrangedSubviews {
+            mcpClientsStack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        let active = settings.mcp.clients.filter { $0.isActive }
+        if active.isEmpty {
+            let empty = NSTextField(labelWithString: "No issued client tokens yet.")
+            empty.font = SettingsStyle.helperFont
+            empty.textColor = SettingsStyle.secondaryText
+            mcpClientsStack.addArrangedSubview(empty)
+            return
+        }
+        for client in active {
+            let mode = client.allowWrite ? "read/write" : "read-only"
+            let lbl = NSTextField(labelWithString: "• \(client.name) (\(mode))")
+            lbl.font = SettingsStyle.bodyFont
+            lbl.textColor = SettingsStyle.primaryText
+            let btn = NSButton(title: "Revoke", target: self, action: #selector(revokeMCPClient(_:)))
+            btn.bezelStyle = .rounded
+            btn.controlSize = .small
+            btn.identifier = NSUserInterfaceItemIdentifier(client.id)
+            let row = NSStackView(views: [lbl, btn])
+            row.orientation = .horizontal
+            row.spacing = 8
+            mcpClientsStack.addArrangedSubview(row)
+        }
     }
 
     @objc private func copyMCPConfig() {

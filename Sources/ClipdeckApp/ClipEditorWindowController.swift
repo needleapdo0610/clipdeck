@@ -23,6 +23,13 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate, NS
     private var textView: NSTextView { textScroll.documentView as! NSTextView }
     private let urlField = NSTextField()
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
+    private let aiStatusLabel = NSTextField(wrappingLabelWithString: "")
+    private let aiPreviewLabel = NSTextField(wrappingLabelWithString: "")
+    private let aiPreviewBar = NSStackView()
+    private let aiBar = NSStackView()
+    private var aiPendingResult: String?
+    private var aiTask: Task<Void, Never>?
+    private let writingRunner = WritingRunner(engine: OnDeviceWritingEngine())
     private let saveButton = NSButton(title: "Save", target: nil, action: nil)
     private var textEdited = false
     private var isSaving = false
@@ -111,6 +118,9 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate, NS
         textView.typingAttributes = Self.bodyAttributes
         textView.textContainerInset = NSSize(width: 4, height: 6)
         textView.delegate = self
+        if #available(macOS 15.1, *) {
+            textView.writingToolsBehavior = .complete
+        }
         textView.setAccessibilityLabel("Clip text")
 
         let scroll = textScroll
@@ -153,7 +163,45 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate, NS
         buttons.orientation = .horizontal
         buttons.spacing = 8
 
-        let stack = NSStackView(views: [header, textBox, urlField, errorLabel, buttons])
+        // AI Writing bar (#45)
+        let avail = writingRunner.engine.availability()
+        let proofBtn = NSButton(title: "Proofread", target: self, action: #selector(runProofread))
+        let rewriteBtn = NSButton(title: "Rewrite", target: self, action: #selector(runRewrite))
+        let toneBtn = NSButton(title: "Concise", target: self, action: #selector(runConcise))
+        for b in [proofBtn, rewriteBtn, toneBtn] {
+            b.bezelStyle = .rounded
+            b.controlSize = .small
+            b.isEnabled = avail.isAvailable
+        }
+        aiStatusLabel.font = SettingsStyle.helperFont
+        aiStatusLabel.textColor = SettingsStyle.secondaryText
+        if case .unavailable(let reason) = avail {
+            aiStatusLabel.stringValue = reason
+        } else {
+            aiStatusLabel.stringValue = "On-device Apple Intelligence"
+        }
+        aiBar.orientation = .horizontal
+        aiBar.spacing = 6
+        aiBar.alignment = .centerY
+        for v in [proofBtn, rewriteBtn, toneBtn, aiStatusLabel] { aiBar.addArrangedSubview(v) }
+
+        aiPreviewLabel.font = SettingsStyle.bodyFont
+        aiPreviewLabel.textColor = SettingsStyle.primaryText
+        aiPreviewLabel.maximumNumberOfLines = 4
+        let applyAI = NSButton(title: "Apply", target: self, action: #selector(applyAIPreview))
+        applyAI.bezelStyle = .rounded; applyAI.controlSize = .small
+        let cancelAI = NSButton(title: "Discard", target: self, action: #selector(cancelAIPreview))
+        cancelAI.bezelStyle = .rounded; cancelAI.controlSize = .small
+        aiPreviewBar.orientation = .vertical
+        aiPreviewBar.alignment = .leading
+        aiPreviewBar.spacing = 6
+        let previewBtns = NSStackView(views: [applyAI, cancelAI])
+        previewBtns.orientation = .horizontal; previewBtns.spacing = 6
+        aiPreviewBar.addArrangedSubview(aiPreviewLabel)
+        aiPreviewBar.addArrangedSubview(previewBtns)
+        aiPreviewBar.isHidden = true
+
+        let stack = NSStackView(views: [header, aiBar, aiPreviewBar, textBox, urlField, errorLabel, buttons])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -292,6 +340,52 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate, NS
         }
         textView.didChangeText()
         showError(nil)
+    }
+
+
+    @objc private func runProofread() { runAI(.proofread) }
+    @objc private func runRewrite() { runAI(.rewrite) }
+    @objc private func runConcise() { runAI(.concise) }
+
+    private func runAI(_ action: WritingAction) {
+        aiTask?.cancel()
+        let source = textView.string
+        aiStatusLabel.stringValue = "Running \(action.title)…"
+        aiPreviewBar.isHidden = true
+        aiPendingResult = nil
+        let runner = writingRunner
+        aiTask = Task { @MainActor [weak self] in
+            do {
+                let output = try await runner.run(source, action: action)
+                guard let self, !Task.isCancelled else { return }
+                self.aiPendingResult = output
+                self.aiPreviewLabel.stringValue = output
+                self.aiPreviewBar.isHidden = false
+                self.aiStatusLabel.stringValue = "Preview ready — Apply or Discard"
+            } catch {
+                guard let self else { return }
+                self.aiStatusLabel.stringValue = error.localizedDescription
+            }
+        }
+    }
+
+    @objc private func applyAIPreview() {
+        guard let next = aiPendingResult else { return }
+        let full = NSRange(location: 0, length: textView.string.utf16.count)
+        if textView.shouldChangeText(in: full, replacementString: next) {
+            textView.replaceCharacters(in: full, with: next)
+            textView.didChangeText()
+        }
+        aiPendingResult = nil
+        aiPreviewBar.isHidden = true
+        aiStatusLabel.stringValue = "Applied (⌘Z to undo)"
+    }
+
+    @objc private func cancelAIPreview() {
+        aiTask?.cancel()
+        aiPendingResult = nil
+        aiPreviewBar.isHidden = true
+        aiStatusLabel.stringValue = "Cancelled"
     }
 
     @objc private func cancel() {

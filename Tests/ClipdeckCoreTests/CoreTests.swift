@@ -202,7 +202,7 @@ struct ClipdeckCoreTests {
 
         let listResp = try send(["jsonrpc": "2.0", "id": 2, "method": "tools/list"])
         let tools = ((listResp["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
-        #expect(tools.count == 4)
+        #expect(tools.count == 5)
 
         let searchResp = try send([
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",

@@ -1670,6 +1670,17 @@ public final class DatabaseStore: @unchecked Sendable {
         }
     }
 
+
+    public func isClipInLockedPinboard(id: String) throws -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let sql = "SELECT 1 FROM pinboard_items cp JOIN pinboards p ON p.id = cp.pinboard_id WHERE cp.clip_id = ? AND p.is_locked = 1 LIMIT 1"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, id, -1, SQLITE_TRANSIENT)
+        return sqlite3_step(stmt) == SQLITE_ROW
+    }
+
     public func setPinboardLocked(id: String, locked: Bool) throws {
         lock.lock(); defer { lock.unlock() }
         do {
