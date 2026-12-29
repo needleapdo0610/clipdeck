@@ -138,7 +138,7 @@ public enum NordTheme {
         return result
     }
 
-    /// Spring helper matching Cooper's design language (hover k260 c21, press/reflow k420 c31).
+    /// Spring helper matching Apple Liquid Glass motion (hover k260 c21, press/reflow k420 c31).
     public static func spring(keyPath: String, stiffness: CGFloat = 260, damping: CGFloat = 21) -> CASpringAnimation {
         let anim = CASpringAnimation(keyPath: keyPath)
         anim.mass = 1.0
