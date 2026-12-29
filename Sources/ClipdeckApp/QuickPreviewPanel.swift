@@ -1,5 +1,8 @@
 import AppKit
+import AVFoundation
+import AVKit
 import ClipdeckCore
+import QuickLookUI
 
 private final class DraggablePreviewImageView: NSImageView {
     override var mouseDownCanMoveWindow: Bool { true }
@@ -9,18 +12,21 @@ private final class KeyPreviewPanel: NSPanel { override var canBecomeKey: Bool {
 
 public final class QuickPreviewPanelController {
     private var panel: NSPanel?
+    private var activePlayer: AVPlayer?
+    private var activeQLView: QLPreviewView?
+    private var webPreviewController: WebPreviewWindowController?
     public var isVisible: Bool { panel?.isVisible == true }
     public var keyPanel: NSPanel? { panel }
 
-    public func toggle(for item: ClipItem, above drawerFrame: NSRect, onOpen: (() -> Void)? = nil, onEdit: (() -> Void)? = nil, onOCR: (() -> Void)? = nil, onCopy: @escaping () -> Void, onPaste: @escaping () -> Void) {
+    public func toggle(for item: ClipItem, above drawerFrame: NSRect, onOpen: (() -> Void)? = nil, onEdit: (() -> Void)? = nil, onOCR: (() -> Void)? = nil, onRename: (() -> Void)? = nil, onPin: (() -> Void)? = nil, onEditLink: (() -> Void)? = nil, onCopy: @escaping () -> Void, onPaste: @escaping () -> Void) {
         if isVisible {
             dismiss()
             return
         }
-        show(for: item, above: drawerFrame, onOpen: onOpen, onEdit: onEdit, onOCR: onOCR, onCopy: onCopy, onPaste: onPaste)
+        show(for: item, above: drawerFrame, onOpen: onOpen, onEdit: onEdit, onOCR: onOCR, onRename: onRename, onPin: onPin, onEditLink: onEditLink, onCopy: onCopy, onPaste: onPaste)
     }
 
-    public func show(for item: ClipItem, above drawerFrame: NSRect, onOpen: (() -> Void)? = nil, onEdit: (() -> Void)? = nil, onOCR: (() -> Void)? = nil, onCopy: @escaping () -> Void, onPaste: @escaping () -> Void) {
+    public func show(for item: ClipItem, above drawerFrame: NSRect, onOpen: (() -> Void)? = nil, onEdit: (() -> Void)? = nil, onOCR: (() -> Void)? = nil, onRename: (() -> Void)? = nil, onPin: (() -> Void)? = nil, onEditLink: (() -> Void)? = nil, onCopy: @escaping () -> Void, onPaste: @escaping () -> Void) {
         dismiss()
         let image: NSImage?
         if item.kind == .image, let path = item.imagePath ?? item.thumbnailPath {
@@ -98,6 +104,7 @@ public final class QuickPreviewPanelController {
         content.addSubview(pasteBtn)
         content.addSubview(copyBtn)
         content.addSubview(copiedLabel)
+        content.addSubview(closeBtn)
         var copyTrailingAnchor = pasteBtn.leadingAnchor
         if let onOpen {
             let openBtn = CircularGlassButton(symbolName: "arrow.up.right.square", size: 24, iconPointSize: 10, tooltip: "Open in Browser (⌘O)")
@@ -121,7 +128,52 @@ public final class QuickPreviewPanelController {
                 copyTrailingAnchor = button.leadingAnchor
             }
         }
-        content.addSubview(closeBtn)
+        // #38 Shared-style preview actions: Share, Pin, Rename, and #32 Web Preview
+        let shareBtn = CircularGlassButton(symbolName: "square.and.arrow.up", size: 24, iconPointSize: 10, tooltip: "Share")
+        shareBtn.onClick = { [weak shareBtn] in
+            guard let anchor = shareBtn else { return }
+            let items: [Any]
+            switch SharePayloadBuilder.payload(for: item) {
+            case .text(let s): items = [s]
+            case .url(let u): items = [u]
+            case .imageFile(let u): items = [NSImage(contentsOf: u) ?? u]
+            case .files(let urls): items = urls
+            case .empty: items = []
+            }
+            guard !items.isEmpty else { FloatingToast.show("Nothing available to share"); return }
+            let picker = NSSharingServicePicker(items: items)
+            picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+        }
+        content.addSubview(shareBtn)
+        NSLayoutConstraint.activate([shareBtn.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor), shareBtn.trailingAnchor.constraint(equalTo: copyTrailingAnchor, constant: -8)])
+        copyTrailingAnchor = shareBtn.leadingAnchor
+
+        if let onPin {
+            let pinBtn = CircularGlassButton(symbolName: item.isPinned ? "pin.fill" : "pin", size: 24, iconPointSize: 10, tooltip: "Pin / Unpin")
+            pinBtn.onClick = { [weak self] in self?.dismiss(); onPin() }
+            content.addSubview(pinBtn)
+            NSLayoutConstraint.activate([pinBtn.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor), pinBtn.trailingAnchor.constraint(equalTo: copyTrailingAnchor, constant: -8)])
+            copyTrailingAnchor = pinBtn.leadingAnchor
+        }
+        if let onRename {
+            let renameBtn = CircularGlassButton(symbolName: "pencil.line", size: 24, iconPointSize: 10, tooltip: "Rename / Labels (⌘R)")
+            renameBtn.onClick = { [weak self] in self?.dismiss(); onRename() }
+            content.addSubview(renameBtn)
+            NSLayoutConstraint.activate([renameBtn.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor), renameBtn.trailingAnchor.constraint(equalTo: copyTrailingAnchor, constant: -8)])
+            copyTrailingAnchor = renameBtn.leadingAnchor
+        }
+        if item.kind == .link, WebPreviewPolicy.allowedURL(from: item.textContent) != nil {
+            let webBtn = CircularGlassButton(symbolName: "globe", size: 24, iconPointSize: 10, tooltip: "Open Web Preview")
+            webBtn.onClick = { [weak self] in
+                guard let self else { return }
+                let ctrl = WebPreviewWindowController(urlString: item.textContent, onEditURL: onEditLink)
+                self.webPreviewController = ctrl
+                ctrl?.showWindow(nil)
+            }
+            content.addSubview(webBtn)
+            NSLayoutConstraint.activate([webBtn.centerYAnchor.constraint(equalTo: closeBtn.centerYAnchor), webBtn.trailingAnchor.constraint(equalTo: copyTrailingAnchor, constant: -8)])
+            copyTrailingAnchor = webBtn.leadingAnchor
+        }
 
         let divider = NSView()
         divider.wantsLayer = true
@@ -130,7 +182,41 @@ public final class QuickPreviewPanelController {
         content.addSubview(divider)
 
         let bodyView: NSView
-        if let img = image {
+        let route = PreviewRouter.route(for: item)
+        if case .audioVideo(let mediaURL) = route {
+            let player = AVPlayer(url: mediaURL)
+            activePlayer = player
+            let playerView = AVPlayerView()
+            playerView.player = player
+            playerView.controlsStyle = .inline
+            bodyView = playerView
+        } else if case .pdf(let fileURL) = route {
+            let ql = QLPreviewView(frame: .zero, style: .normal)
+            ql?.autostarts = true
+            ql?.previewItem = fileURL as NSURL
+            activeQLView = ql
+            bodyView = ql ?? NSTextField(labelWithString: fileURL.lastPathComponent)
+        } else if case .quickLookFile(let fileURL) = route {
+            let ql = QLPreviewView(frame: .zero, style: .normal)
+            ql?.autostarts = true
+            ql?.previewItem = fileURL as NSURL
+            activeQLView = ql
+            bodyView = ql ?? NSTextField(labelWithString: fileURL.lastPathComponent)
+        } else if case .missingFile(let missingPath, let fallbackText) = route {
+            let stack = NSStackView()
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 8
+            let banner = NSTextField(wrappingLabelWithString: "File not found on disk: \(URL(fileURLWithPath: missingPath).lastPathComponent)")
+            banner.font = NordTheme.sansFont(size: 12, weight: .semibold)
+            banner.textColor = .systemOrange
+            let pathLabel = NSTextField(wrappingLabelWithString: fallbackText)
+            pathLabel.font = NordTheme.monoFont(size: 11)
+            pathLabel.textColor = NordTheme.secondaryText
+            stack.addArrangedSubview(banner)
+            stack.addArrangedSubview(pathLabel)
+            bodyView = stack
+        } else if let img = image {
             let stack = NSStackView()
             stack.orientation = .vertical
             stack.alignment = .width
@@ -217,6 +303,11 @@ public final class QuickPreviewPanelController {
     }
 
     public func dismiss() {
+        activePlayer?.pause()
+        activePlayer?.replaceCurrentItem(with: nil)
+        activePlayer = nil
+        activeQLView?.close()
+        activeQLView = nil
         panel?.orderOut(nil)
         panel = nil
     }

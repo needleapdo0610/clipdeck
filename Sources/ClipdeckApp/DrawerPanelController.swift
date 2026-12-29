@@ -844,7 +844,14 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         transformController.dismiss()
         previewController.toggle(for: item, above: panel.frame, onOpen: item.openableURL == nil ? nil : { [weak self] in
             self?.openItem(item)
-        }, onEdit: { [weak self] in self?.onEditImage?(item) }, onOCR: { [weak self] in self?.onOCRImage?(item) }, onCopy: { [weak self] in
+        }, onEdit: { [weak self] in self?.onEditImage?(item) }, onOCR: { [weak self] in self?.onOCRImage?(item) }, onRename: { [weak self] in
+            guard let self, self.state.selectedIndex < self.cardViews.count else { return }
+            let slot = self.cardViews[self.state.selectedIndex]
+            self.editLabels(item, anchoredTo: self.realize(self.state.selectedIndex) ?? slot)
+        }, onPin: { [weak self] in
+            guard let self, let firstBoard = self.pinboards.first else { FloatingToast.show("Create a pinboard first"); return }
+            self.togglePinboard(firstBoard.id, for: [item])
+        }, onEditLink: item.kind == .link ? { [weak self] in self?.editContent(item) } : nil, onCopy: { [weak self] in
             self?.copyItem(item)
         }, onPaste: { [weak self] in
             self?.pasteItem(item, plainText: false)

@@ -36,6 +36,8 @@ In Settings, enable or disable the four screenshot shortcuts and click a shortcu
 
 - **Sequential Paste Queue**: Copy multiple items into a floating Liquid Glass queue (`⌥⇧⌘V`), paste sequentially with `⌘V`, reorder, reverse, undo, double-click to paste any item, or Paste All with plain-text toggle.
 
+- **Quick Preview & Sharing**: Quick Look for PDFs/files, AVKit audio/video playback, missing-file fallback, opt-in link metadata previews, non-persistent in-app web preview, Rename/Pin/System Share actions, and Continuity Camera scan import.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |

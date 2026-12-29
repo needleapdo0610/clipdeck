@@ -331,6 +331,7 @@ public struct ClipdeckSettings: Codable, Equatable, Sendable {
     public var hideMenuBarIcon: Bool = false
     public var retentionPolicy: RetentionPolicy = .countLimit
     public var pasteQueueShortcut: CaptureShortcut = ClipdeckSettings.defaultPasteQueueShortcut
+    public var fetchLinkPreviews: Bool = false
 
     public static let defaultsKey = "io.clipdeck.settings.v1"
     public static let defaultDrawerShortcut = CaptureShortcut(keyCode: drawerShortcutKeyCode, modifiers: drawerShortcutModifiers, displayString: "⇧⌘V")
@@ -355,7 +356,7 @@ public struct ClipdeckSettings: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case historyLimit, ignoredBundleIDs, maskSecretsInPreview, pastePlainTextByDefault, launchAtLogin, screenshot
         case pasteDestination, cyclePinboardsOnRepeatShortcut, drawerShortcut, quickPasteModifier, plainTextModifier, hideMenuBarIcon
-        case retentionPolicy, pasteQueueShortcut
+        case retentionPolicy, pasteQueueShortcut, fetchLinkPreviews
     }
 
     public init(from decoder: Decoder) throws {
@@ -376,6 +377,7 @@ public struct ClipdeckSettings: Codable, Equatable, Sendable {
         hideMenuBarIcon = try values.decodeIfPresent(Bool.self, forKey: .hideMenuBarIcon) ?? defaults.hideMenuBarIcon
         retentionPolicy = (try? values.decodeIfPresent(RetentionPolicy.self, forKey: .retentionPolicy)) ?? defaults.retentionPolicy
         pasteQueueShortcut = try values.decodeIfPresent(CaptureShortcut.self, forKey: .pasteQueueShortcut) ?? defaults.pasteQueueShortcut
+        fetchLinkPreviews = try values.decodeIfPresent(Bool.self, forKey: .fetchLinkPreviews) ?? defaults.fetchLinkPreviews
     }
 
     public var drawerShortcutConfig: DrawerShortcutConfig {
