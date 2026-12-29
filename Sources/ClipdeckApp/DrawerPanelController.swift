@@ -89,6 +89,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     private var filterDateRange: DateRangeFilter?
     /// A longer list kept after Jump to Original, used only while that tab is shown unfiltered.
     private var expandedLimit: (pinboardID: String?, limit: Int)?
+    public let lockedSession = LockedPinboardSession()
+    private var lockCheckTimer: Timer?
     private static let pageLimit = 80
     private static let baseHeight: CGFloat = 306
     private static let filterBarRowHeight: CGFloat = 28
@@ -474,6 +476,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
 
         isAnimatingOut = false
         cachedSourceApps = nil
+        lockedSession.checkAutoLock()
+        lockedSession.markDrawerEntered()
         reloadData()
         positionOnActiveScreen()
 
@@ -528,6 +532,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         hideSuggestions()
         rememberRecentSearch(state.searchQuery)
         expandedLimit = nil
+        lockedSession.markDrawerLeft()
 
         guard panel.isVisible else {
             state.close()
@@ -610,6 +615,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         q.kinds = filterKinds
         q.sourceAppBundleIDs = Set(filterApps.map(\.bundleID))
         q.dateRange = filterDateRange
+        q.unlockedPinboardIDs = lockedSession.unlockedPinboardIDs
         return q
     }
 

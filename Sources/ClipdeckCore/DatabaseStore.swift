@@ -216,6 +216,7 @@ public final class DatabaseStore: @unchecked Sendable {
         // Same failure handling again: without a backup the column is not added and pinboards keep recency order.
         do {
             try migratePinboardOrder()
+        try migrateLockedPinboards()
         } catch {
             pinboardOrderMigrationWarning = "Pinboard ordering is unavailable: " + error.localizedDescription
             NSLog("Clipdeck pinboard order migration failed: %@", error.localizedDescription)
@@ -691,6 +692,16 @@ public final class DatabaseStore: @unchecked Sendable {
             clauses.append("(clips.custom_title IS NOT NULL OR clips.keywords_json <> '[]')")
         }
 
+        let lockedIDs = (try? lockedPinboardIDs()) ?? []
+        let hiddenLocked = lockedIDs.subtracting(query.unlockedPinboardIDs)
+        if let pinboardID = query.pinboardID, hiddenLocked.contains(pinboardID) {
+            return []
+        }
+        if !hiddenLocked.isEmpty {
+            let lockedPlaceholders = Self.placeholders(hiddenLocked.count)
+            clauses.append("NOT EXISTS (SELECT 1 FROM pinboard_items lpi WHERE lpi.clip_id = clips.id AND lpi.pinboard_id IN (\(lockedPlaceholders)))")
+            bindings.append(contentsOf: hiddenLocked.sorted())
+        }
         if let pinboardID = query.pinboardID {
             joins.append("JOIN pinboard_items cp ON cp.clip_id = clips.id")
             clauses.append("cp.pinboard_id = ?")
@@ -1348,7 +1359,7 @@ public final class DatabaseStore: @unchecked Sendable {
     public func listPinboards() throws -> [Pinboard] {
         lock.lock()
         defer { lock.unlock() }
-        let sql = "SELECT id, name, color_hex, sort_order, created_at FROM pinboards ORDER BY sort_order ASC, created_at ASC;"
+        let sql = "SELECT id, name, color_hex, sort_order, created_at, coalesce(is_locked, 0) FROM pinboards ORDER BY sort_order ASC, created_at ASC;"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             throw DatabaseError.prepareFailed(lastErrorMessage())
@@ -1362,6 +1373,7 @@ public final class DatabaseStore: @unchecked Sendable {
                 name: columnText(stmt, 1) ?? "",
                 colorHex: columnText(stmt, 2) ?? "#88C0D0",
                 sortOrder: Int(sqlite3_column_int(stmt, 3)),
+                isLocked: sqlite3_column_int(stmt, 5) != 0,
                 createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4))
             ))
         }
@@ -1634,5 +1646,149 @@ public final class DatabaseStore: @unchecked Sendable {
 
     private func lastErrorMessage() -> String {
         db.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "SQLite error"
+    }
+
+    // MARK: - Locked Pinboards (#21a, #21b)
+
+    private func migrateLockedPinboards() throws {
+        let hasLocked = columnExists("pinboards", "is_locked")
+        let hasEnc = columnExists("clips", "encrypted_payload")
+        if hasLocked && hasEnc { return }
+        try backupBeforeMigration(suffix: "locked-pinboards")
+        try execute("BEGIN IMMEDIATE;")
+        do {
+            if !hasLocked {
+                try execute("ALTER TABLE pinboards ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0;")
+            }
+            if !hasEnc {
+                try execute("ALTER TABLE clips ADD COLUMN encrypted_payload BLOB;")
+            }
+            try execute("COMMIT;")
+        } catch {
+            try? execute("ROLLBACK;")
+            throw error
+        }
+    }
+
+    public func setPinboardLocked(id: String, locked: Bool) throws {
+        lock.lock(); defer { lock.unlock() }
+        do {
+            let sql = "UPDATE pinboards SET is_locked = ? WHERE id = ?;"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw NSError(domain: "DatabaseStore", code: Int(sqlite3_errcode(db)), userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(db))]) }
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_int(stmt, 1, locked ? 1 : 0)
+            sqlite3_bind_text(stmt, 2, id, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            guard sqlite3_step(stmt) == SQLITE_DONE else { throw NSError(domain: "DatabaseStore", code: Int(sqlite3_errcode(db)), userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(db))]) }
+        }
+    }
+
+    public func lockedPinboardIDs() throws -> Set<String> {
+        var result: Set<String> = []
+        let sql = "SELECT id FROM pinboards WHERE coalesce(is_locked, 0) != 0;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return result }
+        defer { sqlite3_finalize(stmt) }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let c = sqlite3_column_text(stmt, 0) { result.insert(String(cString: c)) }
+        }
+        return result
+    }
+
+    @discardableResult
+    public func addClipToLockedPinboard(clipID: String, pinboardID: String, action: LockedPinboardAddAction, key: SymmetricKey) throws -> ClipItem {
+        guard let source = try getClip(id: clipID) else {
+            throw NSError(domain: "DatabaseStore", code: 404, userInfo: [NSLocalizedDescriptionKey: "Clip not found"])
+        }
+        let payload = LockedClipPayload(
+            textContent: source.textContent,
+            title: source.title,
+            subtitle: source.subtitle,
+            ocrText: source.ocrText,
+            customTitle: source.customTitle,
+            keywords: source.keywords,
+            imagePath: source.imagePath,
+            thumbnailPath: source.thumbnailPath
+        )
+        let encrypted = try LockedPinboardCrypto.encryptPayload(payload, using: key)
+        try assign(clipID: clipID, toPinboard: pinboardID)
+        var unlocked = ClipQuery(pinboardID: pinboardID, limit: 500)
+        unlocked.unlockedPinboardIDs = [pinboardID]
+        guard let copy = try fetchClips(query: unlocked).first(where: { Self.baseContentHash($0.contentHash) == Self.baseContentHash(source.contentHash) }) else {
+            throw NSError(domain: "DatabaseStore", code: 500, userInfo: [NSLocalizedDescriptionKey: "Locked pinboard copy missing"])
+        }
+        lock.lock(); defer { lock.unlock() }
+        do {
+            try execute("BEGIN IMMEDIATE;")
+            do {
+                let upd = "UPDATE clips SET text_content = ?, title = ?, subtitle = ?, ocr_text = NULL, custom_title = NULL, keywords_json = ?, encrypted_payload = ? WHERE id = ?;"
+                var stmt: OpaquePointer?
+                guard sqlite3_prepare_v2(db, upd, -1, &stmt, nil) == SQLITE_OK else { throw NSError(domain: "DatabaseStore", code: Int(sqlite3_errcode(db)), userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(db))]) }
+                defer { sqlite3_finalize(stmt) }
+                sqlite3_bind_text(stmt, 1, "[Locked]", -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                sqlite3_bind_text(stmt, 2, "[Locked]", -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                sqlite3_bind_text(stmt, 3, "", -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                sqlite3_bind_text(stmt, 4, "[]", -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                _ = encrypted.withUnsafeBytes { ptr in
+                    sqlite3_bind_blob(stmt, 5, ptr.baseAddress, Int32(encrypted.count), unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                }
+                sqlite3_bind_text(stmt, 6, copy.id, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                guard sqlite3_step(stmt) == SQLITE_DONE else { throw NSError(domain: "DatabaseStore", code: Int(sqlite3_errcode(db)), userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(db))]) }
+                // Remove from FTS so no plaintext tokens remain searchable
+                try execute("DELETE FROM clips_fts WHERE rowid = (SELECT rowid FROM clips WHERE id = '\(copy.id)');")
+                try execute("COMMIT;")
+            } catch {
+                try? execute("ROLLBACK;")
+                throw error
+            }
+        }
+        if action == .move {
+            if let thumb = source.thumbnailPath, FileManager.default.fileExists(atPath: thumb) {
+                try? FileManager.default.removeItem(atPath: thumb)
+            }
+            try deleteClip(id: clipID)
+        }
+        return try getClip(id: copy.id) ?? copy
+    }
+
+    public func decryptClip(_ clip: ClipItem, using key: SymmetricKey) throws -> ClipItem {
+        lock.lock(); defer { lock.unlock() }
+        let blob: Data? = try {
+            let sql = "SELECT encrypted_payload FROM clips WHERE id = ?;"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw NSError(domain: "DatabaseStore", code: Int(sqlite3_errcode(db)), userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(db))]) }
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_text(stmt, 1, clip.id, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            guard sqlite3_step(stmt) == SQLITE_ROW, let bytes = sqlite3_column_blob(stmt, 0) else { return nil as Data? }
+            let len = Int(sqlite3_column_bytes(stmt, 0))
+            return Data(bytes: bytes, count: len)
+        }()
+        guard let blob else { return clip }
+        let payload = try LockedPinboardCrypto.decryptPayload(blob, using: key)
+        return ClipItem(
+            id: clip.id,
+            kind: clip.kind,
+            contentHash: clip.contentHash,
+            textContent: payload.textContent,
+            title: payload.title,
+            subtitle: payload.subtitle,
+            urlHost: clip.urlHost,
+            codeLanguage: clip.codeLanguage,
+            colorHex: clip.colorHex,
+            imagePath: payload.imagePath ?? clip.imagePath,
+            thumbnailPath: payload.thumbnailPath ?? clip.thumbnailPath,
+            filePaths: clip.filePaths,
+            ocrText: payload.ocrText,
+            sourceAppName: clip.sourceAppName,
+            sourceBundleID: clip.sourceBundleID,
+            byteSize: clip.byteSize,
+            createdAt: clip.createdAt,
+            updatedAt: clip.updatedAt,
+            pinboardIDs: clip.pinboardIDs,
+            customTitle: payload.customTitle,
+            keywords: payload.keywords,
+            rtfData: clip.rtfData,
+            htmlData: clip.htmlData
+        )
     }
 }

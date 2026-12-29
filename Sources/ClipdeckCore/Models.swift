@@ -194,6 +194,7 @@ public struct Pinboard: Identifiable, Equatable, Codable, Sendable {
     public var name: String
     public var colorHex: String
     public var sortOrder: Int
+    public var isLocked: Bool
     public let createdAt: Date
 
     public init(
@@ -201,12 +202,14 @@ public struct Pinboard: Identifiable, Equatable, Codable, Sendable {
         name: String,
         colorHex: String = "#88C0D0",
         sortOrder: Int = 0,
+        isLocked: Bool = false,
         createdAt: Date = Date()
     ) {
         self.id = id
         self.name = name
         self.colorHex = colorHex
         self.sortOrder = sortOrder
+        self.isLocked = isLocked
         self.createdAt = createdAt
     }
 }
@@ -247,6 +250,8 @@ public struct ClipQuery: Equatable, Sendable {
     public var dateRange: DateRangeFilter? = nil
     /// Restricts results to clips saved in any of these pinboards.
     public var filterPinboardIDs: Set<String> = []
+    /// Locked pinboards currently unlocked in memory; all other locked pinboards are centrally excluded.
+    public var unlockedPinboardIDs: Set<String> = []
 
     public init(
         searchText: String = "",

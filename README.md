@@ -40,6 +40,8 @@ In Settings, enable or disable the four screenshot shortcuts and click a shortcu
 
 - **Privacy Controls**: Timed pause (5m/15m/1h/indefinite with wake-aware auto-resume), separate confidential & transient content toggles, app picker + Apple Passwords default exclusion with bundle-ID validation, and Hide During Screen Sharing.
 
+- **Locked Pinboards**: Lock pinboards behind Touch ID / password fallback with CryptoKit AES-GCM encryption, Keychain key storage, central exclusion from history/search/MCP, Copy vs Move confirmation, and 3-minute idle + sleep/screen-lock auto-lock.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
