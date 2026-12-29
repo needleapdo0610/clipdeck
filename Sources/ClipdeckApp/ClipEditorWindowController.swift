@@ -42,8 +42,12 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate, NS
     init(store: DatabaseStore, mode: Mode) {
         self.store = store
         self.mode = mode
+        let isEditingLink: Bool = {
+            if case .edit(let item) = mode { return item.kind == .link }
+            return false
+        }()
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 380),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: isEditingLink ? 156 : 380),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
@@ -52,7 +56,7 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate, NS
         window.backgroundColor = SettingsStyle.windowBackground
         window.isReleasedWhenClosed = false
         window.level = .floating
-        window.minSize = NSSize(width: 420, height: 300)
+        window.minSize = NSSize(width: 420, height: isEditingLink ? 136 : 300)
         super.init(window: window)
         window.delegate = self
         switch mode {
@@ -65,6 +69,8 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate, NS
     }
 
     required init?(coder: NSCoder) { nil }
+
+    func triggerAuditProofread() { runAI(.proofread) }
 
     func present() {
         showWindow(nil)
@@ -256,6 +262,8 @@ final class ClipEditorWindowController: NSWindowController, NSWindowDelegate, NS
         let link = isLinkMode
         textBox.isHidden = link
         formatBar.isHidden = link
+        aiBar.isHidden = link
+        if link { aiPreviewBar.isHidden = true }
         urlField.isHidden = !link
     }
 

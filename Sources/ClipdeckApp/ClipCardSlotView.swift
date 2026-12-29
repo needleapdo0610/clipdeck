@@ -12,7 +12,7 @@ final class ClipCardSlotView: NSView {
         translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: ClipCardView.cardSize.width),
-            heightAnchor.constraint(equalToConstant: ClipCardView.cardSize.height)
+            { let c = heightAnchor.constraint(equalToConstant: ClipCardView.cardSize.height); c.priority = .defaultLow; return c }()
         ])
     }
 

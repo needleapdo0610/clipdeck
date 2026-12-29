@@ -308,6 +308,24 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         scrollToTop()
     }
 
+    public func scrollToSection(_ name: String) {
+        guard let stack, let scroll = stack.enclosingScrollView else { return }
+        window?.contentView?.layoutSubtreeIfNeeded()
+        if name == "mcp" || name == "bottom" {
+            let y: CGFloat = stack.isFlipped ? max(0, stack.frame.height - scroll.contentView.bounds.height) : 0
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        } else if name == "privacy" {
+            let frac: CGFloat = 0.62
+            let maxY = max(0, stack.frame.height - scroll.contentView.bounds.height)
+            let y: CGFloat = stack.isFlipped ? maxY * frac : maxY * (1 - frac)
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        } else {
+            scrollToTop()
+        }
+    }
+
     private func scrollToTop() {
         guard let stack, let scroll = stack.enclosingScrollView else { return }
         window?.contentView?.layoutSubtreeIfNeeded()

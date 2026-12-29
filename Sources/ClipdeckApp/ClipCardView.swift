@@ -126,7 +126,7 @@ public final class ClipCardView: FirstClickView {
 
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: Self.cardSize.width),
-            heightAnchor.constraint(equalToConstant: Self.cardSize.height)
+            { let c = heightAnchor.constraint(equalToConstant: Self.cardSize.height); c.priority = .defaultLow; return c }()
         ])
 
         buildLayout()

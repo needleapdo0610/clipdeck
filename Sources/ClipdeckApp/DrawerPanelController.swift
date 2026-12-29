@@ -83,6 +83,10 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     private var cachedSourceApps: [(bundleID: String, name: String)]?
     private let filterBarContainer = NSView()
     private let filterBar = NSStackView()
+    private var suggestionsActive = false
+    private var activeWindowContext: ActiveWindowContext?
+    private var suggestionsBtn: CircularGlassButton?
+    private var auditWindowRef: NSWindowController?
     private var filterBarHeight: NSLayoutConstraint?
     /// Search filters picked from suggestions; they combine with the type tab and the search text.
     private var filterKinds: Set<ClipKind> = []
@@ -282,6 +286,10 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             self?.onOpenSettings()
         }
 
+        let sugBtn = CircularGlassButton(symbolName: "sparkles", size: 28, iconPointSize: 12, tooltip: "Context Suggestions (opt-in)")
+        sugBtn.onClick = { [weak self] in self?.toggleContextSuggestions() }
+        self.suggestionsBtn = sugBtn
+
         let newClipBtn = CircularGlassButton(symbolName: "plus", size: 28, iconPointSize: 12, tooltip: "New Clip (⌘N)")
         newClipBtn.onClick = { [weak self] in self?.createClip() }
 
@@ -294,6 +302,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             }
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height), in: button)
         }
+        topBar.addSubview(sugBtn)
         topBar.addSubview(newClipBtn)
         topBar.addSubview(captureBtn)
         topBar.addSubview(brandIcon)
@@ -318,7 +327,9 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             filterCapsule.trailingAnchor.constraint(equalTo: countLabel.leadingAnchor, constant: -10),
             filterCapsule.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
-            countLabel.trailingAnchor.constraint(equalTo: newClipBtn.leadingAnchor, constant: -10),
+            countLabel.trailingAnchor.constraint(equalTo: sugBtn.leadingAnchor, constant: -10),
+            sugBtn.trailingAnchor.constraint(equalTo: newClipBtn.leadingAnchor, constant: -6),
+            sugBtn.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
             newClipBtn.trailingAnchor.constraint(equalTo: captureBtn.leadingAnchor, constant: -6),
             newClipBtn.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
             captureBtn.trailingAnchor.constraint(equalTo: settingsBtn.leadingAnchor, constant: -6),
@@ -355,9 +366,10 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             cardStack.bottomAnchor.constraint(equalTo: docView.bottomAnchor),
             cardStack.leadingAnchor.constraint(equalTo: docView.leadingAnchor),
             cardStack.trailingAnchor.constraint(equalTo: docView.trailingAnchor),
-            docView.heightAnchor.constraint(equalToConstant: 218)
+            docView.heightAnchor.constraint(greaterThanOrEqualToConstant: 112)
         ])
         scrollView.documentView = docView
+        docView.heightAnchor.constraint(equalTo: scrollView.heightAnchor).isActive = true
 
         emptyLabel.font = NordTheme.sansFont(size: 13, weight: .medium)
         emptyLabel.textColor = NordTheme.mutedText
@@ -451,7 +463,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             scrollView.topAnchor.constraint(equalTo: topDivider.bottomAnchor, constant: 4),
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scrollView.heightAnchor.constraint(equalToConstant: 218),
+            scrollView.bottomAnchor.constraint(equalTo: hintLabel.topAnchor, constant: -4),
 
             emptyLabel.centerXAnchor.constraint(equalTo: scrollView.centerXAnchor),
             emptyLabel.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor),
@@ -544,6 +556,12 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     }
 
     public func dismiss(animated: Bool = true) {
+        if suggestionsActive || activeWindowContext != nil {
+            suggestionsActive = false
+            activeWindowContext = nil
+            suggestionsBtn?.layer?.borderColor = nil
+            suggestionsBtn?.layer?.borderWidth = 0
+        }
         cardViews.forEach { $0.card?.setOnscreen(false) }
         previewController.dismiss()
         transformController.dismiss()
@@ -829,7 +847,18 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             rebuildPinboardTabs()
         }
 
-        clips = visibleClips(matching: currentQuery())
+        var fetched = visibleClips(matching: currentQuery())
+        if suggestionsActive, let ctx = activeWindowContext {
+            let ignored = Set(settingsProvider().ignoredBundleIDs)
+            switch ContextSuggestionRanker.rank(candidates: fetched, context: ctx, ignoredBundleIDs: ignored, limit: 12) {
+            case .suggestions(let ranked):
+                fetched = ranked
+            case .excluded(let reason):
+                fetched = []
+                FloatingToast.show(reason)
+            }
+        }
+        clips = fetched
         state.setItemsCount(clips.count)
         if let clipID, let index = clips.firstIndex(where: { $0.id == clipID }) {
             state.select(index: index)
@@ -849,6 +878,121 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
 
     public func pasteBulkFromQueue(_ items: [ClipItem], plainText: Bool) {
         pasteClips(items, plainText: plainText)
+    }
+
+
+    public func toggleContextSuggestions(overrideContext: ActiveWindowContext? = nil) {
+        suggestionsActive.toggle()
+        if suggestionsActive {
+            if let overrideContext {
+                activeWindowContext = overrideContext
+            } else {
+                let app = previousApp
+                var winTitle: String?
+                if let pid = app?.processIdentifier,
+                   let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+                    for w in list where (w[kCGWindowOwnerPID as String] as? Int32) == pid {
+                        if let t = w[kCGWindowName as String] as? String, !t.isEmpty { winTitle = t; break }
+                    }
+                }
+                activeWindowContext = ActiveWindowContext(
+                    appBundleID: app?.bundleIdentifier,
+                    appName: app?.localizedName,
+                    windowTitle: winTitle,
+                    isPasswordField: false
+                )
+            }
+            suggestionsBtn?.layer?.borderWidth = 1.5
+            suggestionsBtn?.layer?.borderColor = NordTheme.accent(for: .link).cgColor
+            let label = activeWindowContext?.appName ?? "Active App"
+            FloatingToast.show("Context Suggestions · \(label)")
+        } else {
+            activeWindowContext = nil
+            suggestionsBtn?.layer?.borderWidth = 0
+            suggestionsBtn?.layer?.borderColor = nil
+        }
+        reloadData(rebuildingPinboards: false)
+    }
+
+    public func auditCloseAll() {
+        previewController.dismiss()
+        transformController.dismiss()
+        auditWindowRef?.close()
+        auditWindowRef = nil
+        suggestionsView.update(entries: [])
+        filterKinds.removeAll()
+        filterApps.removeAll()
+        searchField.stringValue = ""
+        state.searchQuery = ""
+        suggestionsActive = false
+        suggestionsBtn?.layer?.borderColor = NSColor.clear.cgColor
+        dismiss()
+    }
+
+    public func auditSelectFirstCards(_ count: Int) {
+        state.clearMultiSelection()
+        let n = min(count, clips.count)
+        for i in 0..<n {
+            state.selectedClipIDs.append(clips[i].id)
+        }
+        rebuildCards()
+    }
+
+    public func auditApplyCombinedFilter(kind: ClipKind, query: String) {
+        filterKinds = [kind]
+        state.searchQuery = query
+        searchField.stringValue = query
+        clearSearchBtn.isHidden = query.isEmpty
+        reloadData(rebuildingPinboards: false)
+        rebuildFilterChips()
+        panel.makeFirstResponder(searchField)
+        updateSuggestions()
+    }
+
+    public func auditSetDrawerHeight(_ height: CGFloat) {
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        let visibleHeight = screen?.visibleFrame.height ?? 900
+        let clamped = DrawerLayoutMetrics.clampedHeight(height, visibleDisplayHeight: visibleHeight)
+        if let screen {
+            let f = screen.visibleFrame
+            panel.setFrame(NSRect(x: f.minX, y: f.minY, width: f.width, height: CGFloat(clamped)), display: true)
+        }
+        reloadData(rebuildingPinboards: false)
+    }
+
+    public func auditOpenEditor(mode: String) {
+        if mode == "color" {
+            let sample = ClipItem(kind: .color, contentHash: "audit-color", textContent: "#0A84FF", title: "#0A84FF", colorHex: "#0A84FF")
+            let ed = ColorEditorWindowController(store: store, item: sample)
+            auditWindowRef = ed
+            ed.present()
+        } else if mode == "link" {
+            let sample = ClipItem(kind: .link, contentHash: "audit-link", textContent: "https://github.com/needleapdo0610/clipdeck", title: "Clipdeck", urlHost: "github.com")
+            let ed = ClipEditorWindowController(store: store, mode: .edit(sample))
+            auditWindowRef = ed
+            ed.present()
+        } else {
+            let sample = ClipItem(kind: .text, contentHash: "audit-text", textContent: "This is a sample clipboard note with a few typpos for testing Writing Tools and on-device AI proofreading.", title: "Sample Note")
+            let ed = ClipEditorWindowController(store: store, mode: .edit(sample))
+            auditWindowRef = ed
+            ed.present()
+            if mode == "proofread" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { ed.triggerAuditProofread() }
+            }
+        }
+    }
+
+    public func auditOpenPDFPreview(url: URL) {
+        let sample = ClipItem(kind: .file, contentHash: "audit-pdf", textContent: url.lastPathComponent, title: url.lastPathComponent, filePaths: [url.path])
+        previewController.show(for: sample, above: panel.frame, onRename: {}, onPin: {}, onCopy: {}, onPaste: {})
+    }
+
+    public func auditOpenWebPreview(urlString: String) {
+        if let wp = WebPreviewWindowController(urlString: urlString) {
+            auditWindowRef = wp
+            wp.showWindow(nil)
+            wp.window?.makeKeyAndOrderFront(nil)
+        }
     }
 
     public func setSearchQuery(_ query: String) {
@@ -1060,7 +1204,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
 
         for item in clips.dropFirst(cardViews.count) {
             let slot = ClipCardSlotView(clipID: item.id)
-            cardStack.addArrangedSubview(slot)
+            cardStack.addArrangedSubview(slot); slot.heightAnchor.constraint(equalTo: scrollView.heightAnchor, constant: -20).isActive = true
             cardViews.append(slot)
         }
         for (i, item) in clips.enumerated() {
@@ -1607,7 +1751,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         for item in refreshed.dropFirst(clips.count) {
             let slot = ClipCardSlotView(clipID: item.id)
             clips.append(item)
-            cardStack.addArrangedSubview(slot)
+            cardStack.addArrangedSubview(slot); slot.heightAnchor.constraint(equalTo: scrollView.heightAnchor, constant: -20).isActive = true
             cardViews.append(slot)
         }
         state.setItemsCount(clips.count)

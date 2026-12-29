@@ -134,6 +134,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if !drawerHotkeyRegistered { statusItem.isVisible = true }
         HotkeyManager.shared.onCapture = { [weak self] id in self?.capture(id) }
         HotkeyManager.shared.updateScreenshotHotkeys(settings.screenshot)
+        NotificationCenter.default.addObserver(forName: Notification.Name("io.clipdeck.suppressNextCapture"), object: nil, queue: .main) { [weak self] _ in self?.monitor?.suppressNextCapture() }
         registerDistributedCommands()
     }
 
@@ -235,6 +236,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleDiagnostics() {
         if DiagnosticsLogger.shared.isRecording {
             let report = DiagnosticsLogger.shared.stopAndExport()
+            monitor?.suppressNextCapture()
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(report, forType: .string)
             FloatingToast.show("Diagnostics copied (clipboard content excluded)")
@@ -451,10 +453,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         ClipImporter(store: store, mediaDirectory: ClipdeckPaths.mediaDirectory, thumbnail: { ClipboardMonitor.makeThumbnailPNG(fromData: $0, maxDimension: 480) })
     }
     private func saveImage(_ data: Data, title: String) {
-        do { _ = try importer().importImageData(data, title: title, pinboardID: nil, sourceName: "Clipdeck", forceNew: true); try store.prune(policy: settings.retentionPolicy, countLimit: settings.historyLimit); if drawer.isVisible { drawer.reloadData() } }
+        monitor?.suppressNextCapture()
+        do { _ = try importer().importImageData(data, title: title, pinboardID: nil, sourceName: "Clipdeck", forceNew: false); try store.prune(policy: settings.retentionPolicy, countLimit: settings.historyLimit); if drawer.isVisible { drawer.reloadData() } }
         catch { NSLog("Clipdeck could not save screenshot: %@", error.localizedDescription); FloatingToast.show("Could not save screenshot to history") }
     }
     private func copyOCR(_ text: String) {
+        monitor?.suppressNextCapture()
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
         do { _ = try importer().importText(text, pinboardID: nil, sourceName: "Clipdeck"); try store.prune(policy: settings.retentionPolicy, countLimit: settings.historyLimit); if drawer.isVisible { drawer.reloadData() } }
         catch { NSLog("Clipdeck could not save OCR text: %@", error.localizedDescription) }
@@ -523,6 +527,80 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         center.addObserver(forName: Notification.Name("io.clipdeck.showOnboarding"), object: nil, queue: .main) { [weak self] _ in
             self?.showOnboarding()
         }
+        
+        center.addObserver(forName: Notification.Name("io.clipdeck.audit.closeAll"), object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.drawer?.auditCloseAll()
+            self.pasteQueueController?.stopAndHide()
+            self.settingsController?.close()
+            self.onboardingController?.close()
+        }
+        center.addObserver(forName: Notification.Name("io.clipdeck.audit.onboarding"), object: nil, queue: .main) { [weak self] _ in
+            self?.showOnboarding()
+        }
+        center.addObserver(forName: Notification.Name("io.clipdeck.audit.multiSelect"), object: nil, queue: .main) { [weak self] _ in
+            self?.drawer?.show()
+            self?.drawer?.auditSelectFirstCards(3)
+        }
+        center.addObserver(forName: Notification.Name("io.clipdeck.audit.searchFilter"), object: nil, queue: .main) { [weak self] note in
+            let q = (note.userInfo?["query"] as? String) ?? "http"
+            self?.drawer?.show()
+            self?.drawer?.auditApplyCombinedFilter(kind: .link, query: q)
+        }
+        center.addObserver(forName: Notification.Name("io.clipdeck.audit.pasteQueuePopulated"), object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            if self.pasteQueueController == nil { self.togglePasteQueue() }
+            if let q = self.pasteQueueController {
+                q.queue.stop(); q.queue.start()
+                q.queue.enqueueFromDrawer([
+                    ClipItem(kind: .text, contentHash: "q1", textContent: "First queued item — release notes summary", title: "Release notes summary"),
+                    ClipItem(kind: .link, contentHash: "q2", textContent: "https://github.com/needleapdo0610/clipdeck", title: "github.com/needleapdo0610/clipdeck", urlHost: "github.com"),
+                    ClipItem(kind: .code, contentHash: "q3", textContent: "swift test --disable-sandbox", title: "swift test --disable-sandbox", codeLanguage: "bash")
+                ])
+                q.startAndShow()
+            }
+        }
+        center.addObserver(forName: Notification.Name("io.clipdeck.audit.suggestions"), object: nil, queue: .main) { [weak self] _ in
+            self?.drawer?.show()
+            self?.drawer?.toggleContextSuggestions(overrideContext: ActiveWindowContext(appBundleID: "com.apple.dt.Xcode", appName: "Xcode", windowTitle: "Clipdeck — SwiftUI Liquid Glass"))
+        }
+        center.addObserver(forName: Notification.Name("io.clipdeck.audit.drawerHeight"), object: nil, queue: .main) { [weak self] note in
+            let h = (note.userInfo?["height"] as? NSNumber)?.doubleValue ?? 220
+            self?.drawer?.show()
+            self?.drawer?.auditSetDrawerHeight(CGFloat(h))
+        }
+        center.addObserver(forName: Notification.Name("io.clipdeck.audit.editor"), object: nil, queue: .main) { [weak self] note in
+            let mode = (note.userInfo?["mode"] as? String) ?? "text"
+            self?.drawer?.auditOpenEditor(mode: mode)
+        }
+        center.addObserver(forName: Notification.Name("io.clipdeck.audit.pdfPreview"), object: nil, queue: .main) { [weak self] note in
+            if let path = note.userInfo?["path"] as? String {
+                self?.drawer?.auditOpenPDFPreview(url: URL(fileURLWithPath: path))
+            }
+        }
+        center.addObserver(forName: Notification.Name("io.clipdeck.audit.webPreview"), object: nil, queue: .main) { [weak self] _ in
+            self?.drawer?.auditOpenWebPreview(urlString: "https://example.com")
+        }
+        center.addObserver(forName: Notification.Name("io.clipdeck.audit.settingsSection"), object: nil, queue: .main) { [weak self] note in
+            self?.openSettings()
+            let sec = (note.userInfo?["section"] as? String) ?? "top"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                self?.settingsController?.scrollToSection(sec)
+            }
+        }
+        center.addObserver(forName: Notification.Name("io.clipdeck.audit.updateAlert"), object: nil, queue: .main) { _ in
+            let alert = NSAlert()
+            alert.messageText = "Update Available (v2.0.0)"
+            alert.informativeText = "Mocked release feed preview: Clipdeck v2.0.0 is available on GitHub." + "\n\n" + "Open the release page to review and download?"
+            alert.addButton(withTitle: "Open Release Page")
+            alert.addButton(withTitle: "Later")
+            let win = alert.window
+            win.makeKeyAndOrderFront(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                win.close()
+            }
+        }
+
         center.addObserver(forName: Notification.Name("io.clipdeck.openSettings"), object: nil, queue: .main) { [weak self] _ in
             self?.openSettings()
         }
