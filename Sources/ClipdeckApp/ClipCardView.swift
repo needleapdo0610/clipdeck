@@ -71,6 +71,19 @@ public final class ClipCardView: FirstClickView {
     public var includesRichTextOnDrag: () -> Bool = { true }
     /// Saves a title edited inline on the card (keywords unchanged).
     public var onSaveTitle: ((String?) -> Void)?
+    /// Shows the clip in the list it came from; set while a search or filter is narrowing the drawer.
+    public var onJumpToOriginal: (() -> Void)?
+    /// Where a global search result is saved (pinboard names or "History"); nil hides the pill.
+    public var locationBadge: String? {
+        didSet {
+            guard locationBadge != oldValue else { return }
+            locationLabel.stringValue = locationBadge ?? ""
+            locationPill.toolTip = locationBadge
+            locationPill.isHidden = locationBadge == nil
+        }
+    }
+    private let locationPill = NSView()
+    private let locationLabel = NSTextField(labelWithString: "")
     private var titleField: NSTextField?
 
     /// Set by the drawer for cards in a pinboard tab: unlabeled cards offer "Add title" on hover.
@@ -354,6 +367,30 @@ public final class ClipCardView: FirstClickView {
 
         footer.addSubview(statsLabel)
         footer.addSubview(quickActionsStack)
+
+        locationPill.wantsLayer = true
+        locationPill.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+        locationPill.layer?.cornerRadius = 5
+        locationPill.layer?.borderWidth = 0.5
+        locationPill.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        locationPill.translatesAutoresizingMaskIntoConstraints = false
+        locationPill.isHidden = true
+        locationLabel.font = NordTheme.sansFont(size: 9.0, weight: .medium)
+        locationLabel.textColor = NordTheme.secondaryText
+        locationLabel.lineBreakMode = .byTruncatingTail
+        locationLabel.translatesAutoresizingMaskIntoConstraints = false
+        locationPill.addSubview(locationLabel)
+        footer.addSubview(locationPill)
+        NSLayoutConstraint.activate([
+            locationLabel.leadingAnchor.constraint(equalTo: locationPill.leadingAnchor, constant: 5),
+            locationLabel.trailingAnchor.constraint(equalTo: locationPill.trailingAnchor, constant: -5),
+            locationLabel.topAnchor.constraint(equalTo: locationPill.topAnchor, constant: 1.5),
+            locationLabel.bottomAnchor.constraint(equalTo: locationPill.bottomAnchor, constant: -1.5),
+            locationLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 96),
+            locationPill.leadingAnchor.constraint(equalTo: statsLabel.trailingAnchor, constant: 6),
+            locationPill.trailingAnchor.constraint(lessThanOrEqualTo: quickActionsStack.leadingAnchor, constant: -6),
+            locationPill.centerYAnchor.constraint(equalTo: footer.centerYAnchor)
+        ])
 
         if item.isPinned {
             let pinIcon = NSImageView()
@@ -934,6 +971,9 @@ public final class ClipCardView: FirstClickView {
         }
         add("Transform  ⌘K", #selector(menuTransform))
         add("Quick Preview  Space", #selector(menuPreview))
+        if onJumpToOriginal != nil {
+            add("Show in Original List  ⌘G", #selector(menuJumpToOriginal))
+        }
         addOpenItems(to: menu)
         menu.addItem(.separator())
         add(item.hasLabels ? "Edit Title & Keywords  ⌘R" : "Add Title & Keywords  ⌘R", #selector(menuEditLabels))
@@ -1071,6 +1111,12 @@ public final class ClipCardView: FirstClickView {
         previewItem.target = self
         menu.addItem(previewItem)
 
+        if onJumpToOriginal != nil {
+            let jumpItem = NSMenuItem(title: "Show in Original List  ⌘G", action: #selector(menuJumpToOriginal), keyEquivalent: "")
+            jumpItem.target = self
+            menu.addItem(jumpItem)
+        }
+
         addOpenItems(to: menu)
 
         if canEditContent {
@@ -1179,6 +1225,7 @@ public final class ClipCardView: FirstClickView {
     @objc private func menuPaste() { onPaste?(false) }
     @objc private func menuPastePlain() { onPaste?(true) }
     @objc private func menuPreview() { onPreview?() }
+    @objc private func menuJumpToOriginal() { onJumpToOriginal?() }
     @objc private func menuOpen() { onOpen?() }
     @objc private func menuOpenWith(_ sender: NSMenuItem) {
         if let appURL = sender.representedObject as? URL { onOpenWith?(appURL) }

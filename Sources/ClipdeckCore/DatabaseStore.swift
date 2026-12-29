@@ -374,6 +374,7 @@ public final class DatabaseStore: @unchecked Sendable {
     }
 
     private static let pinboardHashMarker = ":pinboard:"
+    private static let pinboardHashMarkerEnd = ":pinboard;"
 
     /// Pinboard copies keep a per-copy hash so they never collide with history. Idempotent, because
     /// undo passes back a hash that already carries the suffix.
@@ -590,27 +591,80 @@ public final class DatabaseStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        let trimmedSearch = query.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedSearch.isEmpty else {
-            return try executeFetch(query: query, ftsMatch: nil, likePattern: nil)
-        }
-        let pattern = "%\(trimmedSearch)%"
-        var contentResults: [ClipItem] = []
-        if let ftsQuery = buildFTSQuery(trimmedSearch) {
-            contentResults = try executeFetch(query: query, ftsMatch: ftsQuery, likePattern: nil)
-        }
-        if contentResults.isEmpty {
-            contentResults = try executeFetch(query: query, ftsMatch: nil, likePattern: pattern)
-        }
-        guard hasLabelColumns else { return contentResults }
+        let limit = max(1, query.limit)
+        // A global search also reads pinboard copies; fetch extra rows so merging copies still fills the limit.
+        var fetchQuery = query
+        if query.isGlobalSearch { fetchQuery.limit = limit * 2 }
 
-        // FTS does not index labels, and SQLite LIKE folds case only for ASCII and would also match the
-        // stored JSON's punctuation. Labeled clips are few, so match all of them here in Swift instead.
-        let labelResults = try executeFetch(query: query, ftsMatch: nil, likePattern: nil, labeledOnly: true)
-            .filter { ClipLabels.matchesLabels($0, query: trimmedSearch) }
-        let labelIDs = Set(labelResults.map(\.id))
-        let merged = labelResults + contentResults.filter { !labelIDs.contains($0.id) }
-        return Array(merged.prefix(max(1, query.limit)))
+        let trimmedSearch = query.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        var results: [ClipItem]
+        if trimmedSearch.isEmpty {
+            results = try executeFetch(query: fetchQuery, ftsMatch: nil, likePattern: nil)
+        } else {
+            let pattern = "%\(trimmedSearch)%"
+            var contentResults: [ClipItem] = []
+            if let ftsQuery = buildFTSQuery(trimmedSearch) {
+                contentResults = try executeFetch(query: fetchQuery, ftsMatch: ftsQuery, likePattern: nil)
+            }
+            if contentResults.isEmpty {
+                contentResults = try executeFetch(query: fetchQuery, ftsMatch: nil, likePattern: pattern)
+            }
+            results = contentResults
+            if hasLabelColumns {
+                // FTS does not index labels, and SQLite LIKE folds case only for ASCII and would also match the
+                // stored JSON's punctuation. Labeled clips are few, so match all of them here in Swift instead.
+                let labelResults = try executeFetch(query: fetchQuery, ftsMatch: nil, likePattern: nil, labeledOnly: true)
+                    .filter { ClipLabels.matchesLabels($0, query: trimmedSearch) }
+                let labelIDs = Set(labelResults.map(\.id))
+                results = labelResults + contentResults.filter { !labelIDs.contains($0.id) }
+            }
+        }
+        guard query.isGlobalSearch else { return Array(results.prefix(limit)) }
+        var merged = Array(Self.mergingCopies(results).prefix(limit))
+        for index in merged.indices {
+            merged[index].pinboardIDs = try pinboardsHoldingContent(of: merged[index])
+        }
+        return merged
+    }
+
+    /// Every pinboard holding a copy of the clip's content, in the order the copies were pinned. Caller holds the lock.
+    private func pinboardsHoldingContent(of item: ClipItem) throws -> [String] {
+        let base = Self.baseContentHash(item.contentHash)
+        // A range on the indexed hash column finds every "<base>:pinboard:<copy id>".
+        let boards = try orderedIDs("""
+        SELECT pi.pinboard_id FROM pinboard_items pi JOIN clips c ON c.id = pi.clip_id
+        WHERE c.id = ?1 OR (c.content_hash > ?2 AND c.content_hash < ?3) ORDER BY pi.pinned_at;
+        """, [item.id, base + Self.pinboardHashMarker, base + Self.pinboardHashMarkerEnd])
+        var unique: [String] = []
+        for board in boards where !unique.contains(board) { unique.append(board) }
+        return unique
+    }
+
+    /// The content hash shared by a history clip and its pinboard copies.
+    static func baseContentHash(_ hash: String) -> String {
+        guard let marker = hash.range(of: pinboardHashMarker) else { return hash }
+        return String(hash[..<marker.lowerBound])
+    }
+
+    /// Collapses copies of the same content into one result at the position of the first copy.
+    /// A pinboard copy is preferred, since labels are kept per copy, and it lists every matching copy's pinboards.
+    static func mergingCopies(_ items: [ClipItem]) -> [ClipItem] {
+        var order: [String] = []
+        var groups: [String: [ClipItem]] = [:]
+        for item in items {
+            let key = baseContentHash(item.contentHash)
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(item)
+        }
+        return order.compactMap { key in
+            guard let copies = groups[key], var chosen = copies.first(where: { !$0.pinboardIDs.isEmpty }) ?? copies.first else { return nil }
+            var boards = chosen.pinboardIDs
+            for copy in copies {
+                for board in copy.pinboardIDs where !boards.contains(board) { boards.append(board) }
+            }
+            chosen.pinboardIDs = boards
+            return chosen
+        }
     }
 
     /// `labeledOnly` returns every clip with a custom title or keywords that passes the query's filters, ignoring its limit.
@@ -641,14 +695,32 @@ public final class DatabaseStore: @unchecked Sendable {
             joins.append("JOIN pinboard_items cp ON cp.clip_id = clips.id")
             clauses.append("cp.pinboard_id = ?")
             bindings.append(pinboardID)
-        } else {
-            // History, All, and kind tabs never show the independent copies stored in pinboards.
+        } else if !query.isGlobalSearch {
+            // Browsing All and the type tabs never shows the independent copies stored in pinboards.
             clauses.append("clips.in_history = 1")
         }
 
-        if let kind = query.kind {
-            clauses.append("clips.kind = ?")
-            bindings.append(kind.rawValue)
+        let kinds = query.effectiveKinds.map(\.rawValue).sorted()
+        if !kinds.isEmpty {
+            clauses.append("clips.kind IN (\(Self.placeholders(kinds.count)))")
+            bindings.append(contentsOf: kinds)
+        }
+
+        let apps = query.sourceAppBundleIDs.sorted()
+        if !apps.isEmpty {
+            clauses.append("clips.source_bundle_id IN (\(Self.placeholders(apps.count)))")
+            bindings.append(contentsOf: apps)
+        }
+
+        if let dateRange = query.dateRange {
+            // A literal, because bindings are text and updated_at is compared as a number.
+            clauses.append("clips.updated_at >= \(dateRange.cutoffDate().timeIntervalSince1970)")
+        }
+
+        let boards = query.filterPinboardIDs.sorted()
+        if !boards.isEmpty {
+            clauses.append("clips.id IN (SELECT clip_id FROM pinboard_items WHERE pinboard_id IN (\(Self.placeholders(boards.count))))")
+            bindings.append(contentsOf: boards)
         }
 
         if query.gifOnly {
@@ -688,6 +760,62 @@ public final class DatabaseStore: @unchecked Sendable {
             }
         }
         return items
+    }
+
+    private static func placeholders(_ count: Int) -> String {
+        Array(repeating: "?", count: count).joined(separator: ",")
+    }
+
+    /// Apps that clips were copied from, most recently used first, for the search filter menu.
+    public func distinctSourceApps() throws -> [(bundleID: String, name: String)] {
+        lock.lock()
+        defer { lock.unlock() }
+        let sql = """
+        SELECT source_bundle_id, coalesce(max(source_app_name), source_bundle_id) FROM clips
+        WHERE coalesce(source_bundle_id, '') <> ''
+        GROUP BY source_bundle_id ORDER BY max(updated_at) DESC;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw DatabaseError.prepareFailed(lastErrorMessage()) }
+        defer { sqlite3_finalize(stmt) }
+        var apps: [(bundleID: String, name: String)] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let bundleID = columnText(stmt, 0) else { continue }
+            apps.append((bundleID, columnText(stmt, 1) ?? bundleID))
+        }
+        return apps
+    }
+
+    /// Where a clip is listed when nothing is searched or filtered: its pinboard (nil for history) and its
+    /// 0-based index there, counting every item rather than only the first page. A pinboard copy is looked
+    /// up in `pinboardID` when given, else in the first pinboard that holds it. Nil when the clip is gone.
+    public func locateClip(id: String, inPinboard pinboardID: String?) throws -> (pinboardID: String?, position: Int)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let inHistory = try scalarText("SELECT in_history FROM clips WHERE id = ?;", [id]) else { return nil }
+        if inHistory == "1" {
+            let ids = try orderedIDs("SELECT id FROM clips WHERE in_history = 1 ORDER BY updated_at DESC;", [])
+            return ids.firstIndex(of: id).map { (nil, $0) }
+        }
+        let boards = try orderedIDs("SELECT pinboard_id FROM pinboard_items WHERE clip_id = ? ORDER BY pinned_at DESC;", [id])
+        guard let board = pinboardID.flatMap({ boards.contains($0) ? $0 : nil }) ?? boards.first else { return nil }
+        let order = hasPinboardPosition
+            ? try pinboardOrder(board)
+            : try orderedIDs("SELECT cp.clip_id FROM pinboard_items cp JOIN clips ON clips.id = cp.clip_id WHERE cp.pinboard_id = ? ORDER BY clips.updated_at DESC;", [board])
+        return order.firstIndex(of: id).map { (board, $0) }
+    }
+
+    /// The first column of every row, in order. Caller holds the lock.
+    private func orderedIDs(_ sql: String, _ values: [String]) throws -> [String] {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw DatabaseError.prepareFailed(lastErrorMessage()) }
+        defer { sqlite3_finalize(stmt) }
+        for (index, value) in values.enumerated() { sqlite3_bind_text(stmt, Int32(index + 1), value, -1, SQLITE_TRANSIENT) }
+        var ids: [String] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let id = columnText(stmt, 0) { ids.append(id) }
+        }
+        return ids
     }
 
     private func buildFTSQuery(_ raw: String) -> String? {
@@ -1265,10 +1393,22 @@ public final class DatabaseStore: @unchecked Sendable {
         """, [pinboardID, source.kind.rawValue, source.textContent, source.imagePath ?? "", filesJSON])
     }
 
+    /// Removes the clip, or its copy with the same content, from the pinboard. A global search result
+    /// lists the pinboards of every copy, so the clip itself may not be the one linked to `pinboardID`.
     public func remove(clipID: String, fromPinboard pinboardID: String) throws {
         lock.lock()
         defer { lock.unlock() }
-        try removeLink(clipID: clipID, fromPinboard: pinboardID)
+        guard let linkedID = try linkedClipID(for: clipID, in: pinboardID) else { return }
+        try removeLink(clipID: linkedID, fromPinboard: pinboardID)
+    }
+
+    /// The clip itself when it is in the pinboard, else the pinboard's copy of its content. Caller holds the lock.
+    private func linkedClipID(for clipID: String, in pinboardID: String) throws -> String? {
+        if try scalarText("SELECT COUNT(*) FROM pinboard_items WHERE pinboard_id = ? AND clip_id = ?;", [pinboardID, clipID]) != "0" {
+            return clipID
+        }
+        guard let source = try getClip(id: clipID) else { return nil }
+        return try pinboardCopy(matching: source, in: pinboardID)
     }
 
     /// Unlinks a clip and drops it when it was a pinboard copy no other pinboard uses. Caller holds the lock.
@@ -1299,8 +1439,8 @@ public final class DatabaseStore: @unchecked Sendable {
         try inTransaction {
             try requirePinboard(pinboardID)
             for clipID in clipIDs {
-                try requireLink(clipID: clipID, pinboardID: pinboardID)
-                try removeLink(clipID: clipID, fromPinboard: pinboardID)
+                guard let linkedID = try linkedClipID(for: clipID, in: pinboardID) else { throw ClipRestoreError.clipMissing }
+                try removeLink(clipID: linkedID, fromPinboard: pinboardID)
             }
         }
     }

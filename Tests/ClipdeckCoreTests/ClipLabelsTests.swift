@@ -228,7 +228,7 @@ import Testing
 
         #expect(try store.fetchClips(query: ClipQuery(searchText: "standup", pinboardID: saved.id)).map(\.id) == [copy.id])
         #expect(try store.fetchClips(query: ClipQuery(searchText: "standup", pinboardID: other.id)).isEmpty)
-        #expect(try store.fetchClips(query: ClipQuery(searchText: "standup")).isEmpty)
+        #expect(try store.fetchClips(query: ClipQuery(searchText: "standup")).map(\.id) == [copy.id])
         #expect(try store.fetchClips(query: ClipQuery(searchText: "standup", kind: .image, pinboardID: saved.id)).isEmpty)
     }
 

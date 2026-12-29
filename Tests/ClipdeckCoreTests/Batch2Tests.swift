@@ -349,7 +349,7 @@ struct BackupTests {
         let text = try #require(try store.getClip(id: fixture.text.id))
         #expect(text.customTitle == "Greeting")
         #expect(text.keywords == ["intro", "demo"])
-        #expect(try store.fetchClips(query: ClipQuery(searchText: "backup")).map(\.id) == [fixture.text.id])
+        #expect(try store.fetchClips(query: ClipQuery(searchText: "backup")).map(\.textContent) == [fixture.text.textContent])
 
         let gif = try #require(try store.getClip(id: fixture.gif.id))
         #expect(gif.imagePath == media.appendingPathComponent("anim.gif").path)

@@ -76,6 +76,24 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     /// The open clip or color editor; the drawer hides while it is shown and returns when it closes.
     private var contentEditor: NSWindowController?
 
+    private let searchPill = NSView()
+    private let suggestionsView = SearchSuggestionListView()
+    private var cachedSourceApps: [(bundleID: String, name: String)]?
+    private let filterBarContainer = NSView()
+    private let filterBar = NSStackView()
+    private var filterBarHeight: NSLayoutConstraint?
+    /// Search filters picked from suggestions; they combine with the type tab and the search text.
+    private var filterKinds: Set<ClipKind> = []
+    private var filterApps: [(bundleID: String, name: String)] = []
+    private var filterDateRange: DateRangeFilter?
+    /// A longer list kept after Jump to Original, used only while that tab is shown unfiltered.
+    private var expandedLimit: (pinboardID: String?, limit: Int)?
+    private static let pageLimit = 80
+    private static let baseHeight: CGFloat = 306
+    private static let filterBarRowHeight: CGFloat = 28
+    private static let recentSearchesKey = "drawerRecentSearches"
+    private static let recentSearchLimit = 8
+
     public init(
         store: DatabaseStore,
         monitor: ClipboardMonitor,
@@ -172,7 +190,6 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         ])
 
         // Search Pill
-        let searchPill = NSView()
         searchPill.wantsLayer = true
         searchPill.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.06).cgColor
         searchPill.layer?.cornerRadius = 15
@@ -344,12 +361,28 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
 
         // Bottom Keyboard Hint Bar
-        let hintLabel = NSTextField(labelWithString: "⏎ Paste   ·   ⇧⏎ Plain   ·   ⌘1–9 Quick   ·   Space Preview   ·   ⌘K Transform   ·   ⌘R Title   ·   ⌘E Edit   ·   ⌘N New   ·   ⌫ Delete   ·   Esc Close")
+        let hintLabel = NSTextField(labelWithString: "⏎ Paste   ·   ⇧⏎ Plain   ·   ⌘1–9 Quick   ·   Space Preview   ·   ⌘F Search   ·   ⌘K Transform   ·   ⌘R Title   ·   ⌘E Edit   ·   ⌘N New   ·   ⌫ Delete   ·   Esc Close")
         hintLabel.font = NordTheme.monoFont(size: 9.5, weight: .regular)
         hintLabel.textColor = NSColor.white.withAlphaComponent(0.36)
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
 
+        // Active search filters: one compact row under the top bar, shown only while a filter is set.
+        filterBarContainer.wantsLayer = true
+        filterBarContainer.layer?.masksToBounds = true
+        filterBarContainer.isHidden = true
+        filterBarContainer.translatesAutoresizingMaskIntoConstraints = false
+        filterBar.orientation = .horizontal
+        filterBar.alignment = .centerY
+        filterBar.spacing = 8
+        filterBar.translatesAutoresizingMaskIntoConstraints = false
+        filterBarContainer.addSubview(filterBar)
+        let barHeight = filterBarContainer.heightAnchor.constraint(equalToConstant: 0)
+        filterBarHeight = barHeight
+        let barTrailing = filterBar.trailingAnchor.constraint(lessThanOrEqualTo: filterBarContainer.trailingAnchor)
+        barTrailing.priority = .defaultHigh
+
         root.addSubview(topBar)
+        root.addSubview(filterBarContainer)
         root.addSubview(topDivider)
         root.addSubview(scrollView)
         root.addSubview(emptyLabel)
@@ -359,6 +392,13 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         undoButton.onClick = { [weak self] in self?.performUndo() }
         root.addSubview(undoButton)
 
+        // Added last so the dropdown draws over the card strip.
+        suggestionsView.isHidden = true
+        suggestionsView.onSelect = { [weak self] entry in
+            self?.applySuggestion(entry)
+        }
+        root.addSubview(suggestionsView)
+
         NSLayoutConstraint.activate([
             undoButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             undoButton.centerYAnchor.constraint(equalTo: hintLabel.centerYAnchor),
@@ -367,7 +407,19 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             topBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             topBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
 
-            topDivider.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 2),
+            barHeight,
+            filterBarContainer.topAnchor.constraint(equalTo: topBar.bottomAnchor),
+            filterBarContainer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            filterBarContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            filterBar.leadingAnchor.constraint(equalTo: filterBarContainer.leadingAnchor),
+            filterBar.topAnchor.constraint(equalTo: filterBarContainer.topAnchor),
+            barTrailing,
+
+            suggestionsView.topAnchor.constraint(equalTo: searchPill.bottomAnchor, constant: 4),
+            suggestionsView.leadingAnchor.constraint(equalTo: searchPill.leadingAnchor),
+            suggestionsView.widthAnchor.constraint(equalToConstant: 300),
+
+            topDivider.topAnchor.constraint(equalTo: filterBarContainer.bottomAnchor, constant: 2),
             topDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             topDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
             topDivider.heightAnchor.constraint(equalToConstant: 1),
@@ -420,6 +472,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         }
 
         isAnimatingOut = false
+        cachedSourceApps = nil
         reloadData()
         positionOnActiveScreen()
 
@@ -471,6 +524,9 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         removeMonitors()
         state.close()
         labelsEditor.dismiss()
+        hideSuggestions()
+        rememberRecentSearch(state.searchQuery)
+        expandedLimit = nil
 
         guard panel.isVisible else {
             state.close()
@@ -524,7 +580,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         guard let visible = screen?.visibleFrame else { return }
 
         let width = min(visible.width - 28, 1520)
-        let height: CGFloat = 306
+        let height = Self.baseHeight + (filterBarHeight?.constant ?? 0)
         let x = visible.midX - width / 2
         let y = visible.minY + 14
         panel.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
@@ -533,20 +589,217 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     // MARK: - Data & UI Updates
 
     /// Reloads clips; when `keepingSelectionOn` names a clip that is still listed, it stays selected.
+    private func currentQuery() -> ClipQuery {
+        let baseLimit: Int
+        if let expanded = expandedLimit,
+           expanded.pinboardID == state.activePinboardID,
+           state.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !hasActiveSearchFilters {
+            baseLimit = max(Self.pageLimit, expanded.limit)
+        } else {
+            baseLimit = Self.pageLimit
+        }
+        var q = ClipQuery(
+            searchText: state.searchQuery,
+            kind: state.activeKindFilter,
+            pinboardID: state.activePinboardID,
+            gifOnly: gifFilterActive,
+            limit: baseLimit
+        )
+        q.kinds = filterKinds
+        q.sourceAppBundleIDs = Set(filterApps.map(\.bundleID))
+        q.dateRange = filterDateRange
+        return q
+    }
+
+    private var hasActiveSearchFilters: Bool {
+        !filterKinds.isEmpty || !filterApps.isEmpty || filterDateRange != nil
+    }
+
+    private func updateFilterBar() {
+        for view in filterBar.arrangedSubviews {
+            filterBar.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        func addChip(_ title: String, onRemove: @escaping () -> Void) {
+            filterBar.addArrangedSubview(FilterChipView(title: title, onRemove: onRemove))
+        }
+        for kind in ClipKind.allCases where filterKinds.contains(kind) {
+            addChip("Type: \(kind.displayName)") { [weak self] in
+                self?.filterKinds.remove(kind)
+                self?.updateFilterBar()
+                self?.reloadData()
+            }
+        }
+        for app in filterApps {
+            addChip("App: \(app.name)") { [weak self] in
+                self?.filterApps.removeAll { $0.bundleID == app.bundleID }
+                self?.updateFilterBar()
+                self?.reloadData()
+            }
+        }
+        if let range = filterDateRange {
+            addChip("Date: \(range.title)") { [weak self] in
+                self?.filterDateRange = nil
+                self?.updateFilterBar()
+                self?.reloadData()
+            }
+        }
+        let showBar = hasActiveSearchFilters
+        if showBar {
+            let clearBtn = NSButton(title: "Clear", target: self, action: #selector(clearAllSearchFilters))
+            clearBtn.isBordered = false
+            clearBtn.font = NordTheme.sansFont(size: 10.5, weight: .medium)
+            clearBtn.contentTintColor = NordTheme.secondaryText
+            filterBar.addArrangedSubview(clearBtn)
+        }
+        filterBarContainer.isHidden = !showBar
+        filterBarHeight?.constant = showBar ? Self.filterBarRowHeight : 0
+        if isVisible { positionOnActiveScreen() }
+    }
+
+    @objc private func clearAllSearchFilters() {
+        filterKinds.removeAll()
+        filterApps.removeAll()
+        filterDateRange = nil
+        updateFilterBar()
+        reloadData()
+    }
+
+    private func sourceAppsList() -> [(bundleID: String, name: String)] {
+        if let cached = cachedSourceApps { return cached }
+        let loaded = (try? store.distinctSourceApps()) ?? []
+        cachedSourceApps = loaded
+        return loaded
+    }
+
+    private func recentSearches() -> [String] {
+        UserDefaults.standard.stringArray(forKey: Self.recentSearchesKey) ?? []
+    }
+
+    private func hideSuggestions() {
+        suggestionsView.update(entries: [])
+    }
+
+    private func rememberRecentSearch(_ query: String) {
+        recordRecentSearch(query)
+    }
+
+    private func recordRecentSearch(_ query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return }
+        var recent = recentSearches().filter { $0.caseInsensitiveCompare(trimmed) != .orderedSame }
+        recent.insert(trimmed, at: 0)
+        if recent.count > Self.recentSearchLimit { recent = Array(recent.prefix(Self.recentSearchLimit)) }
+        UserDefaults.standard.set(recent, forKey: Self.recentSearchesKey)
+    }
+
+    private func updateSuggestions() {
+        guard panel.firstResponder == searchField.currentEditor() else {
+            suggestionsView.update(entries: [])
+            return
+        }
+        let text = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        var entries: [SearchSuggestionListView.Entry] = []
+        if text.isEmpty {
+            entries = recentSearches().prefix(6).map { .recent($0) }
+        } else {
+            let filters = SearchSuggestions.suggest(for: text, availableApps: sourceAppsList())
+            entries = filters.map { .filter($0) }
+            let matchingRecent = recentSearches().filter {
+                $0.localizedCaseInsensitiveContains(text) && $0.caseInsensitiveCompare(text) != .orderedSame
+            }
+            entries.append(contentsOf: matchingRecent.prefix(3).map { .recent($0) })
+        }
+        suggestionsView.update(entries: entries)
+    }
+
+    private func applySuggestion(_ entry: SearchSuggestionListView.Entry) {
+        switch entry {
+        case .filter(.kind(let kind)):
+            filterKinds.insert(kind)
+            state.searchQuery = ""
+            searchField.stringValue = ""
+            clearSearchBtn.isHidden = true
+            updateFilterBar()
+        case .filter(.sourceApp(let bundleID, let name)):
+            if !filterApps.contains(where: { $0.bundleID == bundleID }) {
+                filterApps.append((bundleID: bundleID, name: name))
+            }
+            state.searchQuery = ""
+            searchField.stringValue = ""
+            clearSearchBtn.isHidden = true
+            updateFilterBar()
+        case .filter(.dateRange(let range)):
+            filterDateRange = range
+            state.searchQuery = ""
+            searchField.stringValue = ""
+            clearSearchBtn.isHidden = true
+            updateFilterBar()
+        case .recent(let query):
+            state.searchQuery = query
+            searchField.stringValue = query
+            clearSearchBtn.isHidden = query.isEmpty
+        }
+        suggestionsView.update(entries: [])
+        reloadData()
+    }
+
+    private func focusSearchField() {
+        panel.makeFirstResponder(searchField)
+        updateSuggestions()
+    }
+
+    private func toggleSearchFocus() {
+        if panel.firstResponder == searchField.currentEditor() {
+            suggestionsView.update(entries: [])
+            panel.makeFirstResponder(panel.contentView)
+            focusSelectedCard()
+        } else {
+            focusSearchField()
+        }
+    }
+
+    private func jumpToOriginal(_ item: ClipItem) {
+        let location = try? store.locateClip(id: item.id, inPinboard: state.activePinboardID)
+        guard let location else {
+            FloatingToast.show("Original item not found")
+            return
+        }
+        state.activePinboardID = location.pinboardID
+        state.activeKindFilter = nil
+        gifFilterActive = false
+        filterKinds.removeAll()
+        filterApps.removeAll()
+        filterDateRange = nil
+        state.searchQuery = ""
+        searchField.stringValue = ""
+        clearSearchBtn.isHidden = true
+        suggestionsView.update(entries: [])
+        expandedLimit = (pinboardID: location.pinboardID, limit: max(Self.pageLimit, location.position + 12))
+        updateFilterBar()
+        reloadData(keepingSelectionOn: item.id)
+        if let idx = clips.firstIndex(where: { $0.id == item.id }) {
+            selectCard(at: idx)
+        }
+    }
+
+    private func locationBadgeText(for item: ClipItem) -> String? {
+        guard currentQuery().isGlobalSearch else { return nil }
+        if !item.pinboardIDs.isEmpty {
+            let names = item.pinboardIDs.compactMap { id in pinboards.first(where: { $0.id == id })?.name }
+            if !names.isEmpty { return names.joined(separator: ", ") }
+        }
+        return "History"
+    }
+
     public func reloadData(keepingSelectionOn clipID: String? = nil, rebuildingPinboards: Bool = true) {
         if rebuildingPinboards {
             pinboards = (try? store.listPinboards()) ?? []
             rebuildPinboardTabs()
         }
 
-        let query = ClipQuery(
-            searchText: state.searchQuery,
-            kind: state.activeKindFilter,
-            pinboardID: state.activePinboardID,
-            gifOnly: gifFilterActive,
-            limit: 80
-        )
-        clips = visibleClips(matching: query)
+        clips = visibleClips(matching: currentQuery())
         state.setItemsCount(clips.count)
         if let clipID, let index = clips.firstIndex(where: { $0.id == clipID }) {
             state.select(index: index)
@@ -998,6 +1251,9 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         card.onSaveTitle = { [weak self] title in
             self?.saveLabels(clipID: item.id, title: title, keywords: item.keywords)
         }
+        card.locationBadge = locationBadgeText(for: item)
+        let isNarrowed = !state.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasActiveSearchFilters || state.activeKindFilter != nil || gifFilterActive
+        card.onJumpToOriginal = isNarrowed ? { [weak self] in self?.jumpToOriginal(item) } : nil
         card.onClearLabels = { [weak self] in
             self?.saveLabels(clipID: item.id, title: nil, keywords: [])
         }
@@ -1557,11 +1813,46 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
 
     // MARK: - Keyboard & Monitors
 
+    public func controlTextDidBeginEditing(_ obj: Notification) {
+        updateSuggestions()
+    }
+
     public func controlTextDidChange(_ obj: Notification) {
         state.searchQuery = searchField.stringValue
         cardWantsPreviewOnSpace = false
         clearSearchBtn.isHidden = state.searchQuery.isEmpty
+        updateSuggestions()
         reloadData()
+    }
+
+    public func controlTextDidEndEditing(_ obj: Notification) {
+        suggestionsView.update(entries: [])
+    }
+
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if !suggestionsView.isHidden {
+            if commandSelector == #selector(NSResponder.moveDown(_:)) {
+                suggestionsView.moveSelection(delta: 1)
+                return true
+            }
+            if commandSelector == #selector(NSResponder.moveUp(_:)) {
+                suggestionsView.moveSelection(delta: -1)
+                return true
+            }
+            if commandSelector == #selector(NSResponder.insertNewline(_:)),
+               let entry = suggestionsView.selectedEntry {
+                applySuggestion(entry)
+                return true
+            }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                suggestionsView.update(entries: [])
+                return true
+            }
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            recordRecentSearch(searchField.stringValue)
+        }
+        return false
     }
 
 
@@ -1604,8 +1895,12 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
                 previewController.dismiss()
             } else if state.isMultiSelecting {
                 selectCard(at: state.selectedIndex)
+            } else if !suggestionsView.isHidden {
+                suggestionsView.update(entries: [])
             } else if !state.searchQuery.isEmpty {
                 setSearchQuery("")
+            } else if hasActiveSearchFilters {
+                clearAllSearchFilters()
             } else {
                 dismiss()
             }
@@ -1695,6 +1990,16 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             return true
         case .transformDown:
             transformController.moveSelection(delta: 1)
+            return true
+        case .focusSearch:
+            focusSearchField()
+            return true
+        case .toggleSearchFocus:
+            toggleSearchFocus()
+            return true
+        case .jumpToOriginal:
+            guard state.selectedIndex < clips.count else { return true }
+            jumpToOriginal(clips[state.selectedIndex])
             return true
         }
     }
@@ -2062,4 +2367,41 @@ extension DrawerPanelController: DrawerDropDelegate {
             layer.borderColor = NordTheme.outerBorder.cgColor
         }
     }
+}
+
+
+private final class FilterChipView: NSView {
+    private let onRemove: () -> Void
+    init(title: String, onRemove: @escaping () -> Void) {
+        self.onRemove = onRemove
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        layer?.cornerRadius = 6
+        layer?.borderWidth = 0.5
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        let label = NSTextField(labelWithString: title)
+        label.font = NordTheme.sansFont(size: 10.5, weight: .medium)
+        label.textColor = NordTheme.primaryText
+        label.translatesAutoresizingMaskIntoConstraints = false
+        let close = NSButton(title: "×", target: self, action: #selector(handleRemove))
+        close.isBordered = false
+        close.font = NordTheme.sansFont(size: 11, weight: .semibold)
+        close.contentTintColor = NordTheme.secondaryText
+        close.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        addSubview(close)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 20),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            close.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 4),
+            close.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            close.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+    }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    @objc private func handleRemove() { onRemove() }
 }

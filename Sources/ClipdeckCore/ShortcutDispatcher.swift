@@ -27,6 +27,9 @@ public enum DrawerShortcut: Equatable, Sendable {
     case extendSelectionRight
     case selectAll
     case createPinboard
+    case focusSearch
+    case toggleSearchFocus
+    case jumpToOriginal
     case escape
     case none
 }
@@ -93,6 +96,21 @@ public enum ShortcutDispatcher {
 
         if keyCode == 53 && !command && !shift {
             return .escape
+        }
+
+        // ⌘F (key code 3) focuses the search field; the drawer opens the filter menu when it already is.
+        if command && !shift && keyCode == 3 {
+            return .focusSearch
+        }
+
+        // Tab (key code 48) moves focus between the search field and the cards; marked text returned .none above.
+        if !command && !shift && keyCode == 48 {
+            return .toggleSearchFocus
+        }
+
+        // ⌘G (key code 5) shows a search result in its original list.
+        if command && !shift && keyCode == 5 {
+            return .jumpToOriginal
         }
 
         if command && !shift && keyCode == 8 {

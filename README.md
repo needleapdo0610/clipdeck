@@ -32,6 +32,8 @@ The floating annotation editor includes arrows, lines, shapes, pen, highlighter,
 
 In Settings, enable or disable the four screenshot shortcuts and click a shortcut to record a new one. Press Delete while recording to clear it; conflicts are reported inline. Reset Defaults restores the original shortcuts. You can also choose a default save folder and edit the filename template. Templates support date and time tokens including `%Y`, `%m`, `%d`, `%H`, `%M`, and `%S`.
 
+- **Search & Filters**: Global search across history and pinboards, combinable type/app/date filter chips, suggested filters & recent searches, `⌘F` / `Tab` keyboard search flow, and `⌘G` Jump to Original.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |

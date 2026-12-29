@@ -211,12 +211,42 @@ public struct Pinboard: Identifiable, Equatable, Codable, Sendable {
     }
 }
 
+public enum DateRangeFilter: String, Codable, Equatable, CaseIterable, Sendable {
+    case today, last7Days, last30Days, thisYear
+
+    public var title: String {
+        switch self {
+        case .today: return "Today"
+        case .last7Days: return "Last 7 Days"
+        case .last30Days: return "Last 30 Days"
+        case .thisYear: return "This Year"
+        }
+    }
+
+    /// Clips updated at or after this date match the range.
+    public func cutoffDate(from now: Date = Date()) -> Date {
+        let calendar = Calendar.current
+        switch self {
+        case .today: return calendar.startOfDay(for: now)
+        case .last7Days: return now.addingTimeInterval(-7 * 86_400)
+        case .last30Days: return now.addingTimeInterval(-30 * 86_400)
+        case .thisYear: return calendar.dateInterval(of: .year, for: now)?.start ?? calendar.startOfDay(for: now)
+        }
+    }
+}
+
 public struct ClipQuery: Equatable, Sendable {
     public var searchText: String
     public var kind: ClipKind?
     public var pinboardID: String?
     public var gifOnly: Bool
     public var limit: Int
+    /// Combined with `kind`; a clip matches any of them.
+    public var kinds: Set<ClipKind> = []
+    public var sourceAppBundleIDs: Set<String> = []
+    public var dateRange: DateRangeFilter? = nil
+    /// Restricts results to clips saved in any of these pinboards.
+    public var filterPinboardIDs: Set<String> = []
 
     public init(
         searchText: String = "",
@@ -230,6 +260,20 @@ public struct ClipQuery: Equatable, Sendable {
         self.pinboardID = pinboardID
         self.gifOnly = gifOnly
         self.limit = limit
+    }
+
+    public var effectiveKinds: Set<ClipKind> {
+        kinds.union(kind.map { [$0] } ?? [])
+    }
+
+    /// True when a search filter is set. The type tabs (`kind`, `gifOnly`) are browsing, not search filters.
+    public var hasActiveFilters: Bool {
+        !kinds.isEmpty || !sourceAppBundleIDs.isEmpty || dateRange != nil || !filterPinboardIDs.isEmpty
+    }
+
+    /// A query from All with search text or filters looks through history and every pinboard.
+    public var isGlobalSearch: Bool {
+        pinboardID == nil && (!searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasActiveFilters)
     }
 }
 
