@@ -42,8 +42,10 @@ enum SettingsStyle {
 /// A grouped section: header plus rows on a layered surface.
 final class SettingsSectionView: NSView {
     let rows = NSStackView()
+    let sectionTitle: String
 
-    init(title: String) {
+    init(title: String, showTitleHeader: Bool = false) {
+        self.sectionTitle = title
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
@@ -55,14 +57,20 @@ final class SettingsSectionView: NSView {
         rows.alignment = .leading
         rows.spacing = 4
         rows.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(header)
-        addSubview(rows)
         let pad = SettingsStyle.sectionPadding
+        addSubview(rows)
+        if showTitleHeader {
+            addSubview(header)
+            NSLayoutConstraint.activate([
+                header.topAnchor.constraint(equalTo: topAnchor, constant: pad),
+                header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pad),
+                header.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -pad),
+                rows.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
+            ])
+        } else {
+            rows.topAnchor.constraint(equalTo: topAnchor, constant: pad).isActive = true
+        }
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: topAnchor, constant: pad),
-            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pad),
-            header.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -pad),
-            rows.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
             rows.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pad),
             rows.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -pad),
             rows.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -pad + 4),

@@ -147,8 +147,8 @@ public final class ClipCardView: FirstClickView {
         buildLayout()
         addSubview(multiSelectBadge)
         NSLayoutConstraint.activate([
-            multiSelectBadge.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            multiSelectBadge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            multiSelectBadge.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            multiSelectBadge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             multiSelectBadge.widthAnchor.constraint(equalToConstant: 18),
             multiSelectBadge.heightAnchor.constraint(equalToConstant: 18)
         ])
@@ -748,9 +748,7 @@ public final class ClipCardView: FirstClickView {
     }
 
     private func buildCodeBody() -> NSView {
-        let box = NSView()
-        box.wantsLayer = true
-        box.layer?.backgroundColor = NordTheme.codeWellFill.cgColor
+        let box = AdaptiveFillView(fill: NordTheme.codeWellFill, cornerRadius: 10)
         box.layer?.cornerRadius = 9
         box.layer?.cornerCurve = .continuous
         box.layer?.borderWidth = 0.75
@@ -1339,6 +1337,7 @@ public final class ClipCardView: FirstClickView {
             specularLine.backgroundColor = NordTheme.specularTop.cgColor
             multiSelectBadge.isHidden = !isMultiSelected
             multiSelectBadge.contentTintColor = NordTheme.appleBlue
+            shortcutPill?.isHidden = isMultiSelected || index >= 9
 
             layer?.shadowColor = NordTheme.shadowTint.cgColor
             if isSelected || isMultiSelected {

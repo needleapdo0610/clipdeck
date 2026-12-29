@@ -382,7 +382,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         // Bottom Keyboard Hint Bar
         let hintLabel = NSTextField(labelWithString: "⏎ Paste   ·   ⇧⏎ Plain   ·   ⌘1–9 Quick   ·   Space Preview   ·   ⌘F Search   ·   ⌘K Transform   ·   ⌘R Title   ·   ⌘E Edit   ·   ⌘N New   ·   ⌫ Delete   ·   Esc Close")
         hintLabel.font = NordTheme.monoFont(size: 9.5, weight: .regular)
-        hintLabel.textColor = NordTheme.mutedText
+        hintLabel.textColor = NordTheme.secondaryText
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
 
         // Active search filters: one compact row under the top bar, shown only while a filter is set.

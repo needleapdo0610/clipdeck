@@ -134,16 +134,12 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         sidebarGlass.addSubview(appHeader)
         sidebarGlass.addSubview(sidebarStack)
 
-        let divider = NSView()
-        divider.wantsLayer = true
-        divider.layer?.backgroundColor = NordTheme.hairline.cgColor
+        let divider = AdaptiveFillView(fill: NordTheme.hairline)
         divider.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(divider)
 
         // Right solid HIG content pane
-        let detailContainer = NSView()
-        detailContainer.wantsLayer = true
-        detailContainer.layer?.backgroundColor = SettingsStyle.windowBackground.cgColor
+        let detailContainer = AdaptiveFillView(fill: SettingsStyle.windowBackground)
         detailContainer.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(detailContainer)
 
@@ -213,7 +209,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         func addSection(_ section: SettingsSectionView) {
             stack.addArrangedSubview(section)
             section.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -48).isActive = true
-            let title = (section.subviews.first as? NSTextField)?.stringValue ?? "Section"
+            let title = section.sectionTitle
             let meta = sectionMeta[title] ?? (title.lowercased(), "slider.horizontal.3", NSColor.systemBlue)
             sidebarEntries.append(SidebarEntry(id: meta.id, title: title, symbol: meta.symbol, color: meta.color, section: section))
             let row = SettingsSidebarRowView(id: meta.id, title: title, symbolName: meta.symbol, badgeColor: meta.color) { [weak self] id in

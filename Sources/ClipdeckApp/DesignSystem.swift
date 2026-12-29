@@ -150,6 +150,37 @@ public enum NordTheme {
 }
 
 /// Native macOS 26/27 Liquid Glass container (NSGlassEffectView) with Reduce Transparency solid fallback and Light/Dark adaptation.
+
+/// NSView whose layer fill and optional border resolve dynamically on Light/Dark appearance changes.
+public final class AdaptiveFillView: NSView {
+    public var fillColor: NSColor { didSet { needsDisplay = true } }
+    public var borderColor: NSColor? { didSet { needsDisplay = true } }
+    public var borderWidthValue: CGFloat = 0 { didSet { needsDisplay = true } }
+    public var cornerRadiusValue: CGFloat = 0 { didSet { needsDisplay = true } }
+
+    public init(fill: NSColor, border: NSColor? = nil, borderWidth: CGFloat = 0, cornerRadius: CGFloat = 0) {
+        self.fillColor = fill
+        self.borderColor = border
+        self.borderWidthValue = borderWidth
+        self.cornerRadiusValue = cornerRadius
+        super.init(frame: .zero)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    public override var wantsUpdateLayer: Bool { true }
+    public override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = fillColor.cgColor
+            layer?.cornerRadius = cornerRadiusValue
+            layer?.cornerCurve = .continuous
+            layer?.borderWidth = borderWidthValue
+            layer?.borderColor = borderColor?.cgColor
+        }
+    }
+}
+
 public final class GlassSurfaceView: NSView {
     public let contentContainer = NSView()
     private let cornerRadius: CGFloat
