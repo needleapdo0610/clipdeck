@@ -1348,7 +1348,7 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
     @objc private func copyImage() {
         if pendingCutout != nil { copyCutoutAndClose(); return }
         guard let image = rendered(), let data = AnnotationRenderer.encodePNG(image) else { return }
-        NSPasteboard.general.clearContents(); NSPasteboard.general.setData(data, forType: .png); onCommitClip(data, window?.title ?? "Screenshot"); FloatingToast.show("Copied")
+        NotificationCenter.default.post(name: Notification.Name("io.clipdeck.suppressNextCapture"), object: nil); NSPasteboard.general.clearContents(); NSPasteboard.general.setData(data, forType: .png); if canvas.document.canUndo { onCommitClip(data, window?.title ?? "Screenshot") }; FloatingToast.show("Copied")
         window?.close()
     }
     @objc private func ocr() {
