@@ -863,6 +863,12 @@ public final class ClipCardView: FirstClickView {
         let imgView = NSImageView()
         previewImageView = imgView
         imgView.imageScaling = .scaleProportionallyUpOrDown
+        // The image's pixel size must not become a minimum size: otherwise a tall image
+        // pushes the card, and Auto Layout grows the drawer window past its fixed height.
+        for axis in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
+            imgView.setContentCompressionResistancePriority(.defaultLow, for: axis)
+            imgView.setContentHuggingPriority(.defaultLow, for: axis)
+        }
         imgView.animates = item.isGIF
         imgView.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(imgView)
