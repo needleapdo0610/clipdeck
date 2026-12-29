@@ -1061,21 +1061,23 @@ public final class ClipCardView: FirstClickView {
     }
 
     private func animateHoverTransform(lifted: Bool) {
+        // Standing rule: hover never shifts content position; feedback uses fill, border, and shadow only.
         guard let layer else { return }
-        let target: CGFloat = lifted ? 2.0 : 0.0
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer.transform = CATransform3DMakeTranslation(0, target, 0)
-            CATransaction.commit()
-            return
+        layer.removeAnimation(forKey: "cardHoverLift")
+        if !CATransform3DIsIdentity(layer.transform) {
+            layer.transform = CATransform3DIdentity
         }
-        let spring = NordTheme.spring(keyPath: "transform.translation.y", stiffness: 260, damping: 21)
-        spring.fromValue = layer.presentation()?.value(forKeyPath: "transform.translation.y") ?? (lifted ? 0.0 : 2.0)
-        spring.toValue = target
-        layer.transform = CATransform3DMakeTranslation(0, target, 0)
-        layer.add(spring, forKey: "cardHoverLift")
+        _ = lifted
     }
+
+#if DEBUG
+    public func auditSetHovered(_ hovered: Bool) {
+        isHovered = hovered
+        updateBorderAndFill()
+        updateLabelRow()
+        quickActionsStack.alphaValue = (hovered || isSelected) ? 1.0 : 0.0
+    }
+#endif
 
     public override func mouseDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
