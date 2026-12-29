@@ -271,7 +271,7 @@ public final class DatabaseStore: @unchecked Sendable {
         return String(cString: text)
     }
 
-    /// Inserts an independent pinboard copy of a clip. Media files are content-addressed and never deleted, so paths are shared safely.
+    /// Inserts an independent pinboard copy of a clip. Media paths are shared; a file is only deleted once no clip uses it.
     private func copyClip(id: String) throws -> String {
         let newID = UUID().uuidString
         let labelColumns = hasLabelColumns ? ", custom_title, keywords_json" : ""
@@ -601,6 +601,319 @@ public final class DatabaseStore: @unchecked Sendable {
             return Int(sqlite3_column_int(stmt, 0))
         }
         return 0
+    }
+
+    // MARK: - Restore and media cleanup
+
+    /// Media paths kept on disk while an undo entry can still restore a clip that uses them.
+    private var retainedMedia: [String: Int] = [:]
+
+    public func retainMedia(_ paths: [String]) {
+        lock.lock()
+        defer { lock.unlock() }
+        for path in paths { retainedMedia[path, default: 0] += 1 }
+    }
+
+    public func releaseMedia(_ paths: [String]) {
+        lock.lock()
+        defer { lock.unlock() }
+        for path in paths {
+            guard let count = retainedMedia[path] else { continue }
+            retainedMedia[path] = count > 1 ? count - 1 : nil
+        }
+    }
+
+    public func mediaRetainCount(_ path: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return retainedMedia[path] ?? 0
+    }
+
+    /// True when any clip, in history or a pinboard, uses the file as its image or thumbnail.
+    public func isMediaPathReferenced(_ path: String) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return try scalarText("SELECT COUNT(*) FROM clips WHERE image_path = ? OR thumbnail_path = ?;", [path, path]) != "0"
+    }
+
+    /// Deletes a media file once no clip and no pending undo entry uses it.
+    /// Only files inside `mediaDirectory` are removed; returns true when the file was deleted.
+    @discardableResult
+    public func removeMediaIfUnreferenced(_ path: String?, mediaDirectory: URL = ClipdeckPaths.mediaDirectory) -> Bool {
+        guard let path, !path.isEmpty, Self.isFile(path, inside: mediaDirectory) else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        guard retainedMedia[path] == nil, (try? isMediaPathReferenced(path)) == false else { return false }
+        return (try? FileManager.default.removeItem(atPath: path)) != nil
+    }
+
+    static func isFile(_ path: String, inside directory: URL) -> Bool {
+        let dir = directory.resolvingSymlinksInPath().standardizedFileURL.path
+        let file = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        return file.hasPrefix(dir.hasSuffix("/") ? dir : dir + "/")
+    }
+
+    /// Re-inserts a deleted clip with its original id, dates, labels and media paths, and puts it back
+    /// in its pinboards. Runs in one transaction; nothing changes when it throws.
+    public func restoreClip(_ item: ClipItem, pinboardIDs: [String]) throws {
+        try restoreClips([DeletedClipSnapshot(item: item, pinboardIDs: pinboardIDs)])
+    }
+
+    public func restoreClips(_ snapshots: [DeletedClipSnapshot]) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try execute("BEGIN IMMEDIATE;")
+        do {
+            for snapshot in snapshots {
+                if try scalarText("SELECT COUNT(*) FROM clips WHERE id = ? OR content_hash = ?;", [snapshot.item.id, snapshot.item.contentHash]) != "0" {
+                    throw ClipRestoreError.clipExists
+                }
+                for boardID in snapshot.pinboardIDs {
+                    if try scalarText("SELECT COUNT(*) FROM pinboards WHERE id = ?;", [boardID]) == "0" {
+                        throw ClipRestoreError.pinboardMissing
+                    }
+                }
+                // Pinboard items are independent copies outside history; see separatePinboardCopies.
+                try insertClipRow(snapshot.item, inHistory: snapshot.pinboardIDs.isEmpty)
+                for boardID in snapshot.pinboardIDs {
+                    try insertPinboardItem(pinboardID: boardID, clipID: snapshot.item.id, pinnedAt: Date())
+                }
+            }
+            try execute("COMMIT;")
+        } catch {
+            try? execute("ROLLBACK;")
+            throw error
+        }
+    }
+
+    /// Inserts a complete clip row. Returns false when `ignoreConflicts` skipped an existing id or content hash.
+    /// Caller holds the lock. The clips_ai trigger keeps the search index in sync.
+    @discardableResult
+    private func insertClipRow(_ item: ClipItem, inHistory: Bool, ignoreConflicts: Bool = false) throws -> Bool {
+        let labelColumns = hasLabelColumns ? ", custom_title, keywords_json" : ""
+        let labelValues = hasLabelColumns ? ", ?, ?" : ""
+        let sql = """
+        INSERT \(ignoreConflicts ? "OR IGNORE " : "")INTO clips (id, kind, content_hash, text_content, title, subtitle, url_host, code_language, color_hex,
+            image_path, thumbnail_path, file_paths_json, ocr_text, source_app_name, source_bundle_id, byte_size, created_at, updated_at, use_count, in_history\(labelColumns))
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?\(labelValues));
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw DatabaseError.prepareFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        let filesJSON = (try? String(data: JSONEncoder().encode(item.filePaths), encoding: .utf8)) ?? "[]"
+        sqlite3_bind_text(stmt, 1, item.id, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, item.kind.rawValue, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, item.contentHash, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 4, item.textContent, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 5, item.title, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 6, item.subtitle, -1, SQLITE_TRANSIENT)
+        bindOptionalText(stmt, 7, item.urlHost)
+        bindOptionalText(stmt, 8, item.codeLanguage)
+        bindOptionalText(stmt, 9, item.colorHex)
+        bindOptionalText(stmt, 10, item.imagePath)
+        bindOptionalText(stmt, 11, item.thumbnailPath)
+        sqlite3_bind_text(stmt, 12, filesJSON, -1, SQLITE_TRANSIENT)
+        bindOptionalText(stmt, 13, item.ocrText)
+        bindOptionalText(stmt, 14, item.sourceAppName)
+        bindOptionalText(stmt, 15, item.sourceBundleID)
+        sqlite3_bind_int64(stmt, 16, Int64(item.byteSize))
+        sqlite3_bind_double(stmt, 17, item.createdAt.timeIntervalSince1970)
+        sqlite3_bind_double(stmt, 18, item.updatedAt.timeIntervalSince1970)
+        sqlite3_bind_int64(stmt, 19, Int64(item.useCount))
+        sqlite3_bind_int(stmt, 20, inHistory ? 1 : 0)
+        if hasLabelColumns {
+            bindOptionalText(stmt, 21, ClipLabels.normalizedTitle(item.customTitle))
+            sqlite3_bind_text(stmt, 22, Self.keywordsJSON(ClipLabels.normalize(item.keywords)), -1, SQLITE_TRANSIENT)
+        }
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw DatabaseError.stepFailed(lastErrorMessage())
+        }
+        return sqlite3_changes(db) > 0
+    }
+
+    /// Caller holds the lock.
+    private func insertPinboardItem(pinboardID: String, clipID: String, pinnedAt: Date, ignoreConflicts: Bool = false) throws {
+        let sql = "INSERT \(ignoreConflicts ? "OR IGNORE " : "")INTO pinboard_items (pinboard_id, clip_id, pinned_at) VALUES (?, ?, ?);"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw DatabaseError.prepareFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, pinboardID, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 2, clipID, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_double(stmt, 3, pinnedAt.timeIntervalSince1970)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw DatabaseError.stepFailed(lastErrorMessage())
+        }
+    }
+
+    // MARK: - Retention
+
+    /// Number of unpinned history clips that `prune` would delete now.
+    public func countEligibleForPruning(policy: RetentionPolicy, countLimit: Int, now: Date = Date()) throws -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return try pruneCandidates(policy: policy, countLimit: countLimit, now: now).count
+    }
+
+    /// Deletes unpinned history clips outside the retention policy and then their media files that no
+    /// other clip or pending undo uses. Pinboard items are never touched. Returns the number of clips deleted.
+    @discardableResult
+    public func prune(policy: RetentionPolicy, countLimit: Int, now: Date = Date(), mediaDirectory: URL = ClipdeckPaths.mediaDirectory) throws -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let candidates = try pruneCandidates(policy: policy, countLimit: countLimit, now: now)
+        guard !candidates.isEmpty else { return 0 }
+        try execute("BEGIN IMMEDIATE;")
+        do {
+            for candidate in candidates { try run("DELETE FROM clips WHERE id = ?;", [candidate.id]) }
+            try execute("COMMIT;")
+        } catch {
+            try? execute("ROLLBACK;")
+            throw error
+        }
+        for path in Set(candidates.flatMap { $0.mediaPaths }) {
+            removeMediaIfUnreferenced(path, mediaDirectory: mediaDirectory)
+        }
+        return candidates.count
+    }
+
+    /// Caller holds the lock. A clip exactly at the age limit is kept.
+    private func pruneCandidates(policy: RetentionPolicy, countLimit: Int, now: Date) throws -> [(id: String, mediaPaths: [String])] {
+        let sql: String
+        var stmt: OpaquePointer?
+        switch policy {
+        case .forever:
+            return []
+        case .countLimit:
+            sql = """
+            SELECT id, image_path, thumbnail_path FROM clips
+            WHERE in_history = 1
+              AND id NOT IN (SELECT id FROM clips WHERE in_history = 1 ORDER BY updated_at DESC LIMIT ?);
+            """
+        case .oneDay, .oneWeek, .oneMonth, .oneYear:
+            sql = "SELECT id, image_path, thumbnail_path FROM clips WHERE in_history = 1 AND updated_at < ?;"
+        }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw DatabaseError.prepareFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        if let maxAge = policy.timeInterval {
+            sqlite3_bind_double(stmt, 1, now.timeIntervalSince1970 - maxAge)
+        } else {
+            sqlite3_bind_int(stmt, 1, Int32(max(0, countLimit)))
+        }
+        var rows: [(id: String, mediaPaths: [String])] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let id = columnText(stmt, 0) else { continue }
+            rows.append((id, [columnText(stmt, 1), columnText(stmt, 2)].compactMap { $0 }))
+        }
+        return rows
+    }
+
+    // MARK: - Backup support
+
+    /// Copies the whole database into a new SQLite file with the online backup API, which reads a
+    /// consistent snapshot while the app keeps running. The copy uses a rollback journal, not WAL.
+    public func writeSnapshot(to url: URL) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        var target: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &target, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK else {
+            let message = target.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "unknown error"
+            sqlite3_close(target)
+            throw DatabaseError.openFailed("snapshot: " + message)
+        }
+        defer { sqlite3_close(target) }
+        guard let backup = sqlite3_backup_init(target, "main", db, "main") else {
+            throw DatabaseError.stepFailed("snapshot: " + (target.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "unknown error"))
+        }
+        let rc = sqlite3_backup_step(backup, -1)
+        let finish = sqlite3_backup_finish(backup)
+        guard rc == SQLITE_DONE, finish == SQLITE_OK else { throw DatabaseError.stepFailed("snapshot failed (\(rc))") }
+        guard sqlite3_exec(target, "PRAGMA journal_mode = DELETE;", nil, nil, nil) == SQLITE_OK else {
+            throw DatabaseError.stepFailed("snapshot: could not leave WAL mode")
+        }
+    }
+
+    /// Every clip, including pinboard copies, with whether it is a history row.
+    func allClipRows() throws -> [(item: ClipItem, inHistory: Bool)] {
+        lock.lock()
+        defer { lock.unlock() }
+        let sql = "SELECT \(clipColumnsSQL), clips.in_history FROM clips ORDER BY clips.rowid ASC;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw DatabaseError.prepareFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        var rows: [(item: ClipItem, inHistory: Bool)] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            rows.append((readClipRow(stmt), sqlite3_column_int(stmt, 21) != 0))
+        }
+        return rows
+    }
+
+    func allPinboardItems() throws -> [(pinboardID: String, clipID: String, pinnedAt: Date)] {
+        lock.lock()
+        defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT pinboard_id, clip_id, pinned_at FROM pinboard_items;", -1, &stmt, nil) == SQLITE_OK else {
+            throw DatabaseError.prepareFailed(lastErrorMessage())
+        }
+        defer { sqlite3_finalize(stmt) }
+        var items: [(pinboardID: String, clipID: String, pinnedAt: Date)] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let board = columnText(stmt, 0), let clip = columnText(stmt, 1) else { continue }
+            items.append((board, clip, Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2))))
+        }
+        return items
+    }
+
+    /// Adds imported data without changing anything that already exists. Pinboards are matched by name
+    /// (case-insensitive) or created; a clip whose id or content hash already exists is skipped, and only
+    /// newly inserted clips are added to pinboards. Runs in one transaction.
+    func mergeImported(
+        pinboards: [Pinboard],
+        clips: [(item: ClipItem, inHistory: Bool)],
+        pinboardItems: [(pinboardID: String, clipID: String, pinnedAt: Date)]
+    ) throws -> (clips: Int, pinboards: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        try execute("BEGIN IMMEDIATE;")
+        do {
+            var local = try listPinboards()
+            var boardMap: [String: String] = [:]
+            var createdBoards = 0
+            for board in pinboards {
+                if let match = local.first(where: { $0.name.caseInsensitiveCompare(board.name) == .orderedSame }) {
+                    boardMap[board.id] = match.id
+                    continue
+                }
+                let id = local.contains(where: { $0.id == board.id }) ? UUID().uuidString : board.id
+                let created = try createPinboard(id: id, name: board.name, colorHex: board.colorHex)
+                local.append(created)
+                boardMap[board.id] = created.id
+                createdBoards += 1
+            }
+
+            var inserted = Set<String>()
+            for row in clips {
+                if try insertClipRow(row.item, inHistory: row.inHistory, ignoreConflicts: true) {
+                    inserted.insert(row.item.id)
+                }
+            }
+            for link in pinboardItems where inserted.contains(link.clipID) {
+                guard let boardID = boardMap[link.pinboardID] else { continue }
+                try insertPinboardItem(pinboardID: boardID, clipID: link.clipID, pinnedAt: link.pinnedAt, ignoreConflicts: true)
+            }
+            try execute("COMMIT;")
+            return (inserted.count, createdBoards)
+        } catch {
+            try? execute("ROLLBACK;")
+            throw error
+        }
     }
 
     // MARK: - Pinboards

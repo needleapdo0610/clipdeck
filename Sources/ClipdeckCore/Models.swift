@@ -228,6 +228,33 @@ public enum PlainTextModifier: String, Codable, Equatable, CaseIterable, Sendabl
     case shift, option, control
 }
 
+/// How long unpinned history is kept. Pinboard items are never pruned.
+public enum RetentionPolicy: String, Codable, Equatable, CaseIterable, Sendable {
+    case countLimit, oneDay, oneWeek, oneMonth, oneYear, forever
+
+    public var title: String {
+        switch self {
+        case .countLimit: return "Count limit"
+        case .oneDay: return "1 day"
+        case .oneWeek: return "1 week"
+        case .oneMonth: return "1 month"
+        case .oneYear: return "1 year"
+        case .forever: return "Forever"
+        }
+    }
+
+    /// Maximum age of an unpinned clip; nil for policies that are not time-based.
+    public var timeInterval: TimeInterval? {
+        switch self {
+        case .oneDay: return 86_400
+        case .oneWeek: return 7 * 86_400
+        case .oneMonth: return 30 * 86_400
+        case .oneYear: return 365 * 86_400
+        case .countLimit, .forever: return nil
+        }
+    }
+}
+
 public struct ClipdeckSettings: Codable, Equatable, Sendable {
     public var historyLimit: Int
     public var ignoredBundleIDs: [String]
@@ -241,6 +268,7 @@ public struct ClipdeckSettings: Codable, Equatable, Sendable {
     public var quickPasteModifier: QuickPasteModifier = .command
     public var plainTextModifier: PlainTextModifier = .shift
     public var hideMenuBarIcon: Bool = false
+    public var retentionPolicy: RetentionPolicy = .countLimit
 
     public static let defaultsKey = "io.clipdeck.settings.v1"
     public static let defaultDrawerShortcut = CaptureShortcut(keyCode: drawerShortcutKeyCode, modifiers: drawerShortcutModifiers, displayString: "⇧⌘V")
@@ -264,6 +292,7 @@ public struct ClipdeckSettings: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case historyLimit, ignoredBundleIDs, maskSecretsInPreview, pastePlainTextByDefault, launchAtLogin, screenshot
         case pasteDestination, cyclePinboardsOnRepeatShortcut, drawerShortcut, quickPasteModifier, plainTextModifier, hideMenuBarIcon
+        case retentionPolicy
     }
 
     public init(from decoder: Decoder) throws {
@@ -282,6 +311,7 @@ public struct ClipdeckSettings: Codable, Equatable, Sendable {
         quickPasteModifier = (try? values.decodeIfPresent(QuickPasteModifier.self, forKey: .quickPasteModifier)) ?? defaults.quickPasteModifier
         plainTextModifier = (try? values.decodeIfPresent(PlainTextModifier.self, forKey: .plainTextModifier)) ?? defaults.plainTextModifier
         hideMenuBarIcon = try values.decodeIfPresent(Bool.self, forKey: .hideMenuBarIcon) ?? defaults.hideMenuBarIcon
+        retentionPolicy = (try? values.decodeIfPresent(RetentionPolicy.self, forKey: .retentionPolicy)) ?? defaults.retentionPolicy
     }
 
     public var drawerShortcutConfig: DrawerShortcutConfig {

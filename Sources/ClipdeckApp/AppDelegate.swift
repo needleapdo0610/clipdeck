@@ -3,9 +3,12 @@ import ClipdeckCore
 import Foundation
 import ImageIO
 import ApplicationServices
+import UniformTypeIdentifiers
 
 public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var store: DatabaseStore!
+    private let pruneQueue = DispatchQueue(label: "io.clipdeck.prune", qos: .utility)
+    private var pruneTimer: Timer?
     private var monitor: ClipboardMonitor!
     private var drawer: DrawerPanelController!
     private var settingsController: SettingsWindowController?
@@ -61,6 +64,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self.drawer.reloadData()
         }
         monitor.start()
+        pruneHistory()
+        pruneTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
+            self?.pruneHistory()
+        }
 
         captureManager = ScreenshotCaptureManager(settings: { [weak self] in self?.settings.screenshot ?? ScreenshotSettings() }, saveClip: { [weak self] data, title in self?.saveImage(data, title: title) }, copyText: { [weak self] text in self?.copyOCR(text) })
         drawer.onCapture = { [weak self] id in self?.capture(id) }
@@ -87,6 +94,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        pruneTimer?.invalidate()
         monitor?.stop()
         HotkeyManager.shared.unregister()
     }
@@ -145,11 +153,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.settings = updated
                 self?.statusItem.isVisible = !updated.hideMenuBarIcon
                 HotkeyManager.shared.updateScreenshotHotkeys(updated.screenshot)
-                try? self?.store.pruneToLimit(updated.historyLimit)
+                self?.pruneHistory()
                 if self?.drawer.isVisible == true {
                     self?.drawer.reloadData()
                 }
             }
+            settingsController?.pruningCountProvider = { [weak self] policy, limit in
+                (try? self?.store.countEligibleForPruning(policy: policy, countLimit: limit)) ?? 0
+            }
+            settingsController?.onExportBackup = { [weak self] in self?.exportBackup() }
+            settingsController?.onImportBackup = { [weak self] in self?.importBackup() }
         }
         NSApp.activate(ignoringOtherApps: true)
         settingsController?.showWindow(nil)
@@ -157,8 +170,108 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func clearUnpinned() {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Clear unpinned clipboard history?"
+        alert.informativeText = "Pinned items in your pinboards will be kept. This cannot be undone."
+        alert.addButton(withTitle: "Clear History").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
         try? store.clearUnpinned()
         drawer.reloadData()
+    }
+
+    /// Applies the retention policy off the main thread and refreshes an open drawer when clips were removed.
+    private func pruneHistory() {
+        guard let store else { return }
+        let settings = self.settings
+        pruneQueue.async { [weak self] in
+            do {
+                let removed = try store.prune(policy: settings.retentionPolicy, countLimit: settings.historyLimit)
+                guard removed > 0 else { return }
+                DispatchQueue.main.async {
+                    guard let self, self.drawer.isVisible else { return }
+                    self.drawer.reloadData()
+                }
+            } catch {
+                NSLog("Clipdeck could not prune history: %@", error.localizedDescription)
+            }
+        }
+    }
+
+    // MARK: - Backup
+
+    private static let backupContentType = UTType(filenameExtension: ClipdeckBackup.fileExtension) ?? .data
+
+    private func exportBackup() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [Self.backupContentType]
+        panel.nameFieldStringValue = "Clipdeck Backup.\(ClipdeckBackup.fileExtension)"
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let password = promptPassword(
+            message: "Protect the backup with a password?",
+            informative: "Leave empty to save without encryption. A forgotten password cannot be recovered.",
+            button: "Export"
+        ) else { return }
+        guard let store else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let summary = try ClipdeckBackup.exportArchive(from: store, to: url, password: password)
+                FloatingToast.show("Exported \(summary.clipsCount) clips, \(summary.pinboardsCount) pinboards and \(summary.mediaFilesCount) media files" + (summary.encrypted ? " (encrypted)" : ""))
+            } catch {
+                FloatingToast.show("Could not export backup: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func importBackup() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [Self.backupContentType]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let password: String?
+        do {
+            if try ClipdeckBackup.isEncryptedArchive(at: url) {
+                guard let entered = promptPassword(message: "Enter the backup password", informative: "This backup is encrypted.", button: "Import") else { return }
+                password = entered
+            } else {
+                password = nil
+            }
+        } catch {
+            FloatingToast.show("Could not import backup: \(error.localizedDescription)")
+            return
+        }
+        guard let store else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let summary = try ClipdeckBackup.importArchive(from: url, into: store, password: password)
+                DispatchQueue.main.async {
+                    self?.drawer.reloadData()
+                    FloatingToast.show("Imported \(summary.clipsCount) clips, \(summary.pinboardsCount) new pinboards and \(summary.mediaFilesCount) media files")
+                }
+            } catch {
+                FloatingToast.show("Could not import backup: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Returns the entered password (possibly empty), or nil when cancelled.
+    private func promptPassword(message: String, informative: String, button: String) -> String? {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.informativeText = informative
+        alert.addButton(withTitle: button)
+        alert.addButton(withTitle: "Cancel")
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.placeholderString = "Password"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        return alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil
     }
 
     @objc private func quitApp() {
@@ -210,12 +323,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         ClipImporter(store: store, mediaDirectory: ClipdeckPaths.mediaDirectory, thumbnail: { ClipboardMonitor.makeThumbnailPNG(fromData: $0, maxDimension: 480) })
     }
     private func saveImage(_ data: Data, title: String) {
-        do { _ = try importer().importImageData(data, title: title, pinboardID: nil, sourceName: "Clipdeck", forceNew: true); try store.pruneToLimit(settings.historyLimit); if drawer.isVisible { drawer.reloadData() } }
+        do { _ = try importer().importImageData(data, title: title, pinboardID: nil, sourceName: "Clipdeck", forceNew: true); try store.prune(policy: settings.retentionPolicy, countLimit: settings.historyLimit); if drawer.isVisible { drawer.reloadData() } }
         catch { NSLog("Clipdeck could not save screenshot: %@", error.localizedDescription); FloatingToast.show("Could not save screenshot to history") }
     }
     private func copyOCR(_ text: String) {
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
-        do { _ = try importer().importText(text, pinboardID: nil, sourceName: "Clipdeck"); try store.pruneToLimit(settings.historyLimit); if drawer.isVisible { drawer.reloadData() } }
+        do { _ = try importer().importText(text, pinboardID: nil, sourceName: "Clipdeck"); try store.prune(policy: settings.retentionPolicy, countLimit: settings.historyLimit); if drawer.isVisible { drawer.reloadData() } }
         catch { NSLog("Clipdeck could not save OCR text: %@", error.localizedDescription) }
         FloatingToast.show("Copied text")
     }

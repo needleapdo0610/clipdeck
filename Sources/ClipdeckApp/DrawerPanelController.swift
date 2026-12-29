@@ -63,8 +63,11 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     private var gifFilterActive = false
     private var isDraggingCard = false
     private var cardWantsPreviewOnSpace = false
+    /// Serial queue for deletes and undo restores, so an undo always runs after the delete it reverts.
     private let deleteQueue = DispatchQueue(label: "io.clipdeck.drawer.delete", qos: .userInitiated)
     private var pendingDeletedIDs: Set<String> = []
+    private lazy var undoHistory = ClipUndoManager(store: store)
+    private let undoButton = CircularGlassButton(symbolName: "arrow.uturn.backward", size: 22, iconPointSize: 10, tooltip: "Undo (⌘Z)")
     private lazy var pinboardEditor = PinboardEditorController(store: store) { [weak self] in
         self?.reloadData()
     }
@@ -344,7 +347,14 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         root.addSubview(emptyLabel)
         root.addSubview(hintLabel)
 
+        undoButton.isHidden = true
+        undoButton.onClick = { [weak self] in self?.performUndo() }
+        root.addSubview(undoButton)
+
         NSLayoutConstraint.activate([
+            undoButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            undoButton.centerYAnchor.constraint(equalTo: hintLabel.centerYAnchor),
+
             topBar.topAnchor.constraint(equalTo: root.topAnchor, constant: 6),
             topBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             topBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -938,33 +948,120 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     }
 
     /// Writes labels off the main thread; a failure shows a toast and leaves the drawer as it was.
+    /// A change is recorded for undo with the labels read from the store just before the write.
     private func saveLabels(clipID: String, title: String?, keywords: [String]) {
         let store = self.store
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let failure: String?
+            var undoEntry: ClipUndoEntry?
             do {
+                let previous = try store.getClip(id: clipID)
                 try store.setLabels(clipID: clipID, customTitle: title, keywords: keywords)
+                if let previous,
+                   ClipLabels.normalizedTitle(previous.customTitle) != ClipLabels.normalizedTitle(title)
+                    || ClipLabels.normalize(previous.keywords) != ClipLabels.normalize(keywords) {
+                    undoEntry = .editLabels(clipID: clipID, previousTitle: previous.customTitle, previousKeywords: previous.keywords)
+                }
                 failure = nil
             } catch {
                 failure = error.localizedDescription
             }
+            let recordedEntry = undoEntry
             DispatchQueue.main.async {
                 guard let self else { return }
                 if let failure {
                     FloatingToast.show("Couldn't save title: \(failure)")
                 } else {
+                    if let recordedEntry { self.recordUndo(recordedEntry) }
                     self.reloadData(keepingSelectionOn: clipID)
                 }
             }
         }
     }
 
+    // MARK: - Undo
+
+    private func recordUndo(_ entry: ClipUndoEntry) {
+        undoHistory.record(entry)
+        refreshUndoButton()
+    }
+
+    private func refreshUndoButton() {
+        let available = undoHistory.canUndo
+        undoButton.toolTip = undoHistory.lastSummary.map { "Undo \($0) (⌘Z)" } ?? "Undo (⌘Z)"
+        guard undoButton.isHidden == available else { return }
+        undoButton.isHidden = !available
+        guard available, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let layer = undoButton.layer else { return }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = 0.16
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(fade, forKey: "undoAppear")
+    }
+
+    /// Reverts the latest deletion or label edit. Runs on the delete queue, after any delete still in flight.
+    private func performUndo() {
+        guard let entry = undoHistory.pop() else { return }
+        refreshUndoButton()
+        let store = self.store
+        deleteQueue.async { [weak self] in
+            let outcome: Result<(clipID: String, pinboardID: String?), Error>
+            do {
+                switch entry {
+                case .deleteClips(let snapshots):
+                    try store.restoreClips(snapshots)
+                    outcome = .success((clipID: snapshots.first?.item.id ?? "", pinboardID: snapshots.first?.pinboardIDs.first))
+                case .editLabels(let clipID, let previousTitle, let previousKeywords):
+                    guard try store.getClip(id: clipID) != nil else { throw ClipRestoreError.clipMissing }
+                    try store.setLabels(clipID: clipID, customTitle: previousTitle, keywords: previousKeywords)
+                    outcome = .success((clipID: clipID, pinboardID: nil))
+                }
+            } catch {
+                outcome = .failure(error)
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                // A restored clip uses its media again, so this only deletes files of a failed restore.
+                self.undoHistory.discard(entry)
+                switch outcome {
+                case .success(let restored):
+                    self.revealRestoredClip(restored.clipID, pinboardID: restored.pinboardID)
+                case .failure(let error):
+                    FloatingToast.show("Could not undo: \(error.localizedDescription)")
+                    self.reloadData()
+                }
+            }
+        }
+    }
+
+    /// Shows and selects the restored clip, switching to its pinboard when the current view hides it.
+    private func revealRestoredClip(_ clipID: String, pinboardID: String?) {
+        reloadData(keepingSelectionOn: clipID)
+        if !clips.contains(where: { $0.id == clipID }), let pinboardID, pinboardID != state.activePinboardID {
+            state.activePinboardID = pinboardID
+            reloadData(keepingSelectionOn: clipID)
+        }
+        guard let index = clips.firstIndex(where: { $0.id == clipID }) else { return }
+        selectCard(at: index)
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, index < cardViews.count else { return }
+        let slot = cardViews[index]
+        slot.wantsLayer = true
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = 0.18
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        slot.layer?.add(fade, forKey: "undoReveal")
+    }
+
     /// Removes one clip from the drawer immediately, then deletes it from the database in the background.
     private func deleteClip(id: String) {
         guard let removedIndex = clips.firstIndex(where: { $0.id == id }) else { return }
         guard removedIndex < cardViews.count else {
-            try? store.deleteClip(id: id)
+            pendingDeletedIDs.insert(id)
             reloadData()
+            scheduleDelete(id: id)
             return
         }
 
@@ -1055,13 +1152,17 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         scheduleDelete(id: id)
     }
 
+    /// Deletes in the background after reading the full clip and its pinboards, so the delete can be undone.
     private func scheduleDelete(id: String) {
         deleteQueue.async { [store, weak self] in
+            let snapshot = (try? store.getClip(id: id)).map { DeletedClipSnapshot(item: $0, pinboardIDs: $0.pinboardIDs) }
             let succeeded = (try? store.deleteClip(id: id)) != nil
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.pendingDeletedIDs.remove(id)
-                if !succeeded {
+                if succeeded, let snapshot {
+                    self.recordUndo(.deleteClips([snapshot]))
+                } else if !succeeded {
                     self.reloadData()
                 }
             }
@@ -1259,6 +1360,10 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         case .deleteClip:
             guard state.selectedIndex < clips.count else { return true }
             deleteClip(id: clips[state.selectedIndex].id)
+            return true
+        case .undo:
+            guard undoHistory.canUndo else { return false }
+            performUndo()
             return true
         case .moveLeft:
             selectCard(at: state.moveSelection(delta: -1))
@@ -1622,7 +1727,8 @@ extension DrawerPanelController: DrawerDropDelegate {
                     imported = [clip]
                 }
             }
-            try store.pruneToLimit(settingsProvider().historyLimit)
+            let settings = settingsProvider()
+            try store.prune(policy: settings.retentionPolicy, countLimit: settings.historyLimit)
         } catch {
             NSLog("Clipdeck drop import error: %@", error.localizedDescription)
         }

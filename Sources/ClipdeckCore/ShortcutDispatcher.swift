@@ -20,6 +20,7 @@ public enum DrawerShortcut: Equatable, Sendable {
     case transformUp
     case transformDown
     case editLabels
+    case undo
     case escape
     case none
 }
@@ -104,6 +105,11 @@ public enum ShortcutDispatcher {
         // ⌘R (key code 15)
         if command && !shift && keyCode == 15 {
             return .editLabels
+        }
+
+        // ⌘Z (key code 6) undoes the last drawer change; a non-empty search being edited keeps text undo.
+        if command && !shift && keyCode == 6 {
+            return (!context.searchIsEditing || context.searchIsEmpty) ? .undo : .none
         }
 
         if keyCode == 49 && !command && !shift {

@@ -137,9 +137,9 @@ public final class ClipboardMonitor: @unchecked Sendable {
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
            !urls.isEmpty {
             if urls.contains(where: { MediaLibrary.isImageFile($0) }) {
-                captureImageFiles(urls, sourceName: sourceName, sourceBundle: sourceBundle, limit: settings.historyLimit)
+                captureImageFiles(urls, sourceName: sourceName, sourceBundle: sourceBundle, settings: settings)
             } else {
-                captureFiles(urls, sourceName: sourceName, sourceBundle: sourceBundle, limit: settings.historyLimit)
+                captureFiles(urls, sourceName: sourceName, sourceBundle: sourceBundle, settings: settings)
             }
             return
         }
@@ -147,7 +147,7 @@ public final class ClipboardMonitor: @unchecked Sendable {
         // 2. GIF data first: GIF copies often also carry a flattened TIFF/PNG preview.
         // Scan every pasteboard type, not only com.compuserve.gif, and keep bytes that start with GIF8.
         if let gifData = Self.gifData(on: pb) {
-            captureImage(gifData, sourceName: sourceName, sourceBundle: sourceBundle, limit: settings.historyLimit)
+            captureImage(gifData, sourceName: sourceName, sourceBundle: sourceBundle, settings: settings)
             return
         }
         // Browser copies of a GIF are often flattened to PNG, but still carry the .gif URL.
@@ -156,9 +156,9 @@ public final class ClipboardMonitor: @unchecked Sendable {
             mediaQueue.async { [weak self] in
                 guard let self else { return }
                 if let gifData = Self.downloadGIF(gifURL) {
-                    self.captureImage(gifData, sourceName: sourceName, sourceBundle: sourceBundle, limit: settings.historyLimit)
+                    self.captureImage(gifData, sourceName: sourceName, sourceBundle: sourceBundle, settings: settings)
                 } else if let fallback, !fallback.isEmpty {
-                    self.captureImage(fallback, sourceName: sourceName, sourceBundle: sourceBundle, limit: settings.historyLimit)
+                    self.captureImage(fallback, sourceName: sourceName, sourceBundle: sourceBundle, settings: settings)
                 }
             }
             return
@@ -166,7 +166,7 @@ public final class ClipboardMonitor: @unchecked Sendable {
 
         // 3. Image data (PNG, TIFF, or file promises resolved to image bytes)
         if let imgData = pb.data(forType: .png) ?? pb.data(forType: .tiff), !imgData.isEmpty {
-            captureImage(imgData, sourceName: sourceName, sourceBundle: sourceBundle, limit: settings.historyLimit)
+            captureImage(imgData, sourceName: sourceName, sourceBundle: sourceBundle, settings: settings)
             return
         }
 
@@ -174,11 +174,11 @@ public final class ClipboardMonitor: @unchecked Sendable {
         if let text = pb.string(forType: .string) {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
-            captureText(text, sourceName: sourceName, sourceBundle: sourceBundle, limit: settings.historyLimit)
+            captureText(text, sourceName: sourceName, sourceBundle: sourceBundle, settings: settings)
         }
     }
 
-    private func captureText(_ text: String, sourceName: String?, sourceBundle: String?, limit: Int) {
+    private func captureText(_ text: String, sourceName: String?, sourceBundle: String?, settings: ClipdeckSettings) {
         let classified = ContentClassifier.classify(text: text)
         let hash = DatabaseStore.sha256Hex("text:\(text)")
         let item = ClipItem(
@@ -196,7 +196,7 @@ public final class ClipboardMonitor: @unchecked Sendable {
         )
         do {
             try store.insertOrBump(item)
-            try store.pruneToLimit(limit)
+            try store.prune(policy: settings.retentionPolicy, countLimit: settings.historyLimit)
             DispatchQueue.main.async { [weak self] in
                 self?.onClipsChanged?()
             }
@@ -205,7 +205,7 @@ public final class ClipboardMonitor: @unchecked Sendable {
         }
     }
 
-    private func captureFiles(_ urls: [URL], sourceName: String?, sourceBundle: String?, limit: Int) {
+    private func captureFiles(_ urls: [URL], sourceName: String?, sourceBundle: String?, settings: ClipdeckSettings) {
         let paths = urls.map(\.path)
         let hash = DatabaseStore.sha256Hex("files:\(paths.joined(separator: "|"))")
         let first = urls[0]
@@ -228,7 +228,7 @@ public final class ClipboardMonitor: @unchecked Sendable {
         )
         do {
             try store.insertOrBump(item)
-            try store.pruneToLimit(limit)
+            try store.prune(policy: settings.retentionPolicy, countLimit: settings.historyLimit)
             DispatchQueue.main.async { [weak self] in
                 self?.onClipsChanged?()
             }
@@ -237,7 +237,7 @@ public final class ClipboardMonitor: @unchecked Sendable {
         }
     }
 
-    private func captureImageFiles(_ urls: [URL], sourceName: String?, sourceBundle: String?, limit: Int) {
+    private func captureImageFiles(_ urls: [URL], sourceName: String?, sourceBundle: String?, settings: ClipdeckSettings) {
         mediaQueue.async { [weak self] in
             guard let self else { return }
             let importer = ClipImporter(store: self.store, mediaDirectory: ClipdeckPaths.mediaDirectory, thumbnail: { data in
@@ -245,7 +245,7 @@ public final class ClipboardMonitor: @unchecked Sendable {
             })
             do {
                 let saved = try importer.importFiles(urls, pinboardID: nil, sourceName: sourceName, sourceBundleID: sourceBundle)
-                try self.store.pruneToLimit(limit)
+                try self.store.prune(policy: settings.retentionPolicy, countLimit: settings.historyLimit)
                 DispatchQueue.main.async { self.onClipsChanged?() }
                 for clip in saved where clip.kind == .image {
                     self.runOCR(for: clip)
@@ -267,7 +267,7 @@ public final class ClipboardMonitor: @unchecked Sendable {
         }
     }
 
-    private func captureImage(_ rawData: Data, sourceName: String?, sourceBundle: String?, limit: Int) {
+    private func captureImage(_ rawData: Data, sourceName: String?, sourceBundle: String?, settings: ClipdeckSettings) {
         mediaQueue.async { [weak self] in
             guard let self else { return }
             let format = MediaFormat.detect(rawData)
@@ -311,7 +311,7 @@ public final class ClipboardMonitor: @unchecked Sendable {
                     byteSize: storedData.count
                 )
                 let saved = try self.store.insertOrBump(item)
-                try self.store.pruneToLimit(limit)
+                try self.store.prune(policy: settings.retentionPolicy, countLimit: settings.historyLimit)
                 DispatchQueue.main.async {
                     self.onClipsChanged?()
                 }

@@ -5,7 +5,13 @@ import ServiceManagement
 public final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     private var settings: ClipdeckSettings
     private let onSettingsChanged: (ClipdeckSettings) -> Void
+    /// Number of unpinned clips a retention policy and count limit would delete now.
+    public var pruningCountProvider: ((RetentionPolicy, Int) -> Int)?
+    public var onExportBackup: (() -> Void)?
+    public var onImportBackup: (() -> Void)?
 
+    private let retentionPopup = NSPopUpButton()
+    private var limitRow: NSView?
     private let limitPopup = NSPopUpButton()
     private let maskToggle = NSButton(checkboxWithTitle: "Mask API keys & Bearer tokens in card previews", target: nil, action: nil)
     private let plainToggle = NSButton(checkboxWithTitle: "Paste as plain text by default", target: nil, action: nil)
@@ -88,11 +94,18 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
 
         // General
         let general = SettingsSectionView(title: "General")
+        retentionPopup.addItems(withTitles: RetentionPolicy.allCases.map(\.title))
+        retentionPopup.target = self
+        retentionPopup.action = #selector(saveChanges)
+        SettingsForm.fixedWidth(retentionPopup, 140)
+        general.add(SettingsForm.row("Keep history:", [retentionPopup]))
         limitPopup.addItems(withTitles: Self.limitChoices.map { "\($0) clips" })
         limitPopup.target = self
         limitPopup.action = #selector(saveChanges)
         SettingsForm.fixedWidth(limitPopup, 140)
-        general.add(SettingsForm.row("Unpinned history limit:", [limitPopup]))
+        let limitRow = SettingsForm.row("Unpinned history limit:", [limitPopup])
+        self.limitRow = limitRow
+        general.add(limitRow)
         destinationPopup.addItems(withTitles: PasteDestination.allCases.map(Self.title(for:)))
         destinationPopup.target = self
         destinationPopup.action = #selector(saveChanges)
@@ -214,6 +227,15 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         privacy.add(SettingsForm.row(nil, [Self.glassButton("Save Privacy List", target: self, action: #selector(saveChanges))]))
         addSection(privacy)
 
+        // Backup
+        let backup = SettingsSectionView(title: "Backup & Migration")
+        backup.add(SettingsForm.row("Clipboard data:", [
+            Self.glassButton("Export Backup…", target: self, action: #selector(exportBackup)),
+            Self.glassButton("Import Backup…", target: self, action: #selector(importBackup))
+        ]))
+        backup.add(SettingsForm.helper("One file with your history, pinboards, titles and images, optionally password-protected. Importing adds clips and never replaces existing ones.").row)
+        addSection(backup)
+
         // MCP
         let mcp = SettingsSectionView(title: "Local MCP Server")
         mcp.add(SettingsForm.row("Configuration:", []))
@@ -293,8 +315,16 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
 
     @objc private func saveChanges() {
         let previous = settings
+        settings.retentionPolicy = RetentionPolicy.allCases[max(0, retentionPopup.indexOfSelectedItem)]
         let idx = max(0, min(limitPopup.indexOfSelectedItem, Self.limitChoices.count - 1))
         settings.historyLimit = Self.limitChoices[idx]
+        let retentionChanged = settings.retentionPolicy != previous.retentionPolicy || settings.historyLimit != previous.historyLimit
+        if retentionChanged && !confirmRetentionChange() {
+            settings = previous
+            refreshControls()
+            return
+        }
+        limitRow?.isHidden = settings.retentionPolicy != .countLimit
         settings.pasteDestination = PasteDestination.allCases[max(0, destinationPopup.indexOfSelectedItem)]
         settings.maskSecretsInPreview = (maskToggle.state == .on)
         settings.pastePlainTextByDefault = (plainToggle.state == .on)
@@ -323,6 +353,21 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         }
     }
 
+    /// Asks before a retention change that would delete clips right away. Returns false when cancelled.
+    private func confirmRetentionChange() -> Bool {
+        guard let count = pruningCountProvider?(settings.retentionPolicy, settings.historyLimit), count > 0 else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Shorten history retention?"
+        alert.informativeText = "This will permanently delete \(count) unpinned \(count == 1 ? "clip" : "clips")."
+        alert.addButton(withTitle: "Delete & Save").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    @objc private func exportBackup() { onExportBackup?() }
+    @objc private func importBackup() { onImportBackup?() }
+
     /// Saves settings; on failure restores `previous`, resets the controls and reports the error.
     @discardableResult
     private func commit(previous: ClipdeckSettings) -> Bool {
@@ -338,7 +383,9 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     }
 
     private func refreshControls() {
+        retentionPopup.selectItem(at: RetentionPolicy.allCases.firstIndex(of: settings.retentionPolicy) ?? 0)
         limitPopup.selectItem(at: Self.limitChoices.firstIndex(of: settings.historyLimit) ?? 2)
+        limitRow?.isHidden = settings.retentionPolicy != .countLimit
         destinationPopup.selectItem(at: PasteDestination.allCases.firstIndex(of: settings.pasteDestination) ?? 0)
         maskToggle.state = settings.maskSecretsInPreview ? .on : .off
         plainToggle.state = settings.pastePlainTextByDefault ? .on : .off
