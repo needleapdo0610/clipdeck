@@ -16,6 +16,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private let timedPause = TimedPauseController()
     private var pauseCheckTimer: Timer?
     private var settingsController: SettingsWindowController?
+#if DEBUG
+    private var auditRetainedWindows: [Any] = []
+#endif
     private var settings = ClipdeckSettings.load()
     private var captureManager: ScreenshotCaptureManager!
     private var statusItem: NSStatusItem!
@@ -145,24 +148,83 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 let mode = args[idx + 1].lowercased()
                 NSApp.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua)
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
                 guard let self else { return }
+                if args.contains("--audit-open-backdrop"), let screen = NSScreen.main {
+                    let bg = NSWindow(contentRect: screen.visibleFrame, styleMask: [.borderless], backing: .buffered, defer: false)
+                    bg.level = .normal
+                    bg.isOpaque = true
+                    let view = NSView(frame: NSRect(origin: .zero, size: screen.visibleFrame.size))
+                    view.wantsLayer = true
+                    let grad = CAGradientLayer()
+                    grad.frame = view.bounds
+                    grad.colors = [
+                        NSColor(calibratedRed: 0.98, green: 0.36, blue: 0.42, alpha: 1).cgColor,
+                        NSColor(calibratedRed: 0.20, green: 0.56, blue: 0.98, alpha: 1).cgColor,
+                        NSColor(calibratedRed: 0.22, green: 0.82, blue: 0.58, alpha: 1).cgColor,
+                        NSColor(calibratedRed: 0.96, green: 0.68, blue: 0.16, alpha: 1).cgColor,
+                    ]
+                    grad.startPoint = CGPoint(x: 0, y: 0)
+                    grad.endPoint = CGPoint(x: 1, y: 1)
+                    view.layer?.addSublayer(grad)
+                    bg.contentView = view
+                    bg.orderFront(nil)
+                    self.auditRetainedWindows.append(bg)
+                }
+                if let idx = args.firstIndex(of: "--audit-open-settings") {
+                    let section = (idx + 1 < args.count && !args[idx + 1].hasPrefix("--")) ? args[idx + 1] : "general"
+                    self.openSettings()
+                    self.settingsController?.selectSection(section)
+                }
+                if args.contains("--audit-open-onboarding") {
+                    let ob = OnboardingWindowController(onComplete: { _, _ in })
+                    ob.showWindow(nil)
+                    ob.window?.orderFrontRegardless()
+                    self.auditRetainedWindows.append(ob)
+                }
+                if args.contains("--audit-open-translate") {
+                    let hud = TranslationHUD()
+                    let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
+                    let center = NSPoint(x: screen.midX, y: screen.midY)
+                    hud.showCard(
+                        TranslationHUD.CardContent(
+                            original: "macOS 27 Liquid Glass uses real optical refraction and concentric geometry.",
+                            translated: "macOS 27 液態玻璃採用真實光學折射與同心圓角幾何。",
+                            source: "English",
+                            target: "繁體中文",
+                            note: "On-device Apple Translation",
+                            canReplace: true,
+                            canSwap: true,
+                            translatedLines: nil,
+                            translatedBodies: nil
+                        ),
+                        selection: nil,
+                        mouse: center
+                    )
+                    self.auditRetainedWindows.append(hud)
+                }
+                if args.contains("--audit-open-queue") {
+                    self.togglePasteQueue()
+                }
+                if args.contains("--audit-open-editor") {
+                    self.drawer.auditOpenEditor(mode: "text")
+                }
+                if args.contains("--audit-open-color-editor") {
+                    self.drawer.auditOpenEditor(mode: "color")
+                }
                 if args.contains("--audit-open-drawer") {
                     self.drawer.show()
                 }
                 if args.contains("--audit-multi-select") {
                     self.drawer.auditSelectFirstCards(2)
                 }
-                if args.contains("--audit-open-editor") {
-                    self.drawer.auditOpenEditor(mode: "text")
+                if let idx = args.firstIndex(of: "--audit-hover-index"), idx + 1 < args.count, let hi = Int(args[idx + 1]) {
+                    self.drawer.auditHoverCard(at: hi)
                 }
-                if args.contains("--audit-open-queue") {
-                    self.togglePasteQueue()
-                }
-                if let idx = args.firstIndex(of: "--audit-open-settings") {
-                    let section = (idx + 1 < args.count && !args[idx + 1].hasPrefix("--")) ? args[idx + 1] : "general"
-                    self.openSettings()
-                    self.settingsController?.selectSection(section)
+                if args.contains("--audit-open-preview") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                        self?.drawer.togglePreviewForSelected()
+                    }
                 }
             }
         }

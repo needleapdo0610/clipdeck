@@ -938,6 +938,14 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         dismiss()
     }
 
+    public func auditHoverCard(at index: Int) {
+        if !panel.isVisible { show() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self, index >= 0, index < self.clips.count else { return }
+            self.realize(index)?.auditSetHovered(true)
+        }
+    }
+
     public func auditSelectFirstCards(_ count: Int) {
         state.clearMultiSelection()
         let n = min(count, clips.count)
