@@ -142,10 +142,7 @@ enum SettingsForm {
         row.translatesAutoresizingMaskIntoConstraints = false
 
         var resolvedTitle = label
-        if resolvedTitle == nil, controls.count == 1, let cb = controls[0] as? NSButton, !cb.title.isEmpty {
-            resolvedTitle = cb.title
-            cb.title = ""
-        } else if resolvedTitle != nil, controls.count == 1, let cb = controls[0] as? NSButton, !cb.title.isEmpty {
+        if controls.count == 1, let cb = controls[0] as? NSButton, !(cb is NSPopUpButton), !cb.isBordered, !cb.title.isEmpty {
             resolvedTitle = cb.title
             cb.title = ""
         }

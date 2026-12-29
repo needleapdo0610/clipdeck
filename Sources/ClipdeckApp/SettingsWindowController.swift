@@ -2,6 +2,8 @@ import AppKit
 import ClipdeckCore
 import ServiceManagement
 
+private final class SettingsFlippedDocView: NSView { override var isFlipped: Bool { true } }
+
 public final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     private var settings: ClipdeckSettings
     private let onSettingsChanged: (ClipdeckSettings) -> Void
@@ -161,8 +163,19 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         settingsScroll.autohidesScrollers = true
         settingsScroll.scrollerStyle = .overlay
         settingsScroll.translatesAutoresizingMaskIntoConstraints = false
+        let docView = SettingsFlippedDocView()
+        docView.translatesAutoresizingMaskIntoConstraints = false
+        docView.addSubview(stack)
         detailContainer.addSubview(settingsScroll)
-        settingsScroll.documentView = stack
+        settingsScroll.documentView = docView
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: docView.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: docView.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: docView.trailingAnchor),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: docView.bottomAnchor),
+            docView.widthAnchor.constraint(equalTo: settingsScroll.contentView.widthAnchor),
+            docView.heightAnchor.constraint(greaterThanOrEqualTo: settingsScroll.contentView.heightAnchor),
+        ])
 
         NSLayoutConstraint.activate([
             sidebarGlass.topAnchor.constraint(equalTo: content.topAnchor),
@@ -192,7 +205,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
             settingsScroll.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor),
             settingsScroll.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
             settingsScroll.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
-            stack.widthAnchor.constraint(equalTo: settingsScroll.contentView.widthAnchor),
+
         ])
         self.stack = stack
 

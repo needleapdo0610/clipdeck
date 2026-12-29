@@ -150,7 +150,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
                 guard let self else { return }
-                if args.contains("--audit-open-backdrop"), let screen = NSScreen.main {
+                if args.contains("--audit-open-backdrop"), let screen = (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main) {
                     let bg = NSWindow(contentRect: screen.visibleFrame, styleMask: [.borderless], backing: .buffered, defer: false)
                     bg.level = .normal
                     bg.isOpaque = true
