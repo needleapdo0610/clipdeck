@@ -847,6 +847,12 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
     private let canvas: AnnotationCanvasView
     private let settings: () -> ScreenshotSettings
     private let onCommitClip: (Data, String) -> Void
+    /// True for fresh captures, which are not in history until Copy. False when editing an existing clip.
+    private let commitsUnmodifiedCopy: Bool
+    /// Pasteboard Copy writes to. Tests pass a private pasteboard so the user's clipboard is untouched.
+    var copyPasteboard: NSPasteboard = .general
+    /// Test seam for a failed pasteboard write. Nil uses NSPasteboard.setData.
+    var copyWriterForTesting: ((NSPasteboard, Data) -> Bool)?
     private let onOCRText: (String) -> Void
     private var ocrPanel: NSView?
     private var ocrTextView: NSTextView?
@@ -857,12 +863,17 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
     private var ocrRequestID = 0
     private var ocrHasText = false
     private var ocrPanelVisible: Bool { ocrPanel.map { !$0.isHidden } ?? false }
-    public static func show(image: CGImage, title: String? = nil, settings: @escaping () -> ScreenshotSettings, onCommitClip: @escaping (Data, String) -> Void, onOCRText: @escaping (String) -> Void) {
-        let controller = AnnotationEditorWindowController(image: image, title: title, settings: settings, onCommitClip: onCommitClip, onOCRText: onOCRText)
-        open.append(controller); controller.showWindow(nil); NSApp.activate(ignoringOtherApps: true); controller.window?.makeKeyAndOrderFront(nil); controller.window?.makeFirstResponder(controller.canvas)
+    @discardableResult
+    public static func show(image: CGImage, title: String? = nil, settings: @escaping () -> ScreenshotSettings, onCommitClip: @escaping (Data, String) -> Void, onOCRText: @escaping (String) -> Void, commitsUnmodifiedCopy: Bool = false, present: Bool = true) -> AnnotationEditorWindowController {
+        let controller = AnnotationEditorWindowController(image: image, title: title, settings: settings, onCommitClip: onCommitClip, onOCRText: onOCRText, commitsUnmodifiedCopy: commitsUnmodifiedCopy)
+        open.append(controller)
+        if present {
+            controller.showWindow(nil); NSApp.activate(ignoringOtherApps: true); controller.window?.makeKeyAndOrderFront(nil); controller.window?.makeFirstResponder(controller.canvas)
+        }
+        return controller
     }
-    private init(image: CGImage, title: String?, settings: @escaping () -> ScreenshotSettings, onCommitClip: @escaping (Data, String) -> Void, onOCRText: @escaping (String) -> Void) {
-        canvas = AnnotationCanvasView(image: image); self.settings = settings; self.onCommitClip = onCommitClip; self.onOCRText = onOCRText
+    private init(image: CGImage, title: String?, settings: @escaping () -> ScreenshotSettings, onCommitClip: @escaping (Data, String) -> Void, onOCRText: @escaping (String) -> Void, commitsUnmodifiedCopy: Bool) {
+        canvas = AnnotationCanvasView(image: image); self.settings = settings; self.onCommitClip = onCommitClip; self.onOCRText = onOCRText; self.commitsUnmodifiedCopy = commitsUnmodifiedCopy
         let window = EditorWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 750), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         window.title = title ?? "Annotate Screenshot"; window.level = .floating; window.appearance = NSAppearance(named: .darkAqua); window.center()
         window.contentMinSize = NSSize(width: 900, height: 420)
@@ -870,6 +881,11 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
     public func windowWillClose(_ notification: Notification) { Self.open.removeAll { $0 === self } }
+
+    func copyForTesting() { copyImage() }
+    func rotateForTesting() { rotateImage() }
+    func closeForTesting() { window?.close() }
+
 
     private func buildUI() {
         guard let root = window?.contentView else { return }
@@ -1348,7 +1364,28 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
     @objc private func copyImage() {
         if pendingCutout != nil { copyCutoutAndClose(); return }
         guard let image = rendered(), let data = AnnotationRenderer.encodePNG(image) else { return }
-        NotificationCenter.default.post(name: Notification.Name("io.clipdeck.suppressNextCapture"), object: nil); NSPasteboard.general.clearContents(); NSPasteboard.general.setData(data, forType: .png); if canvas.document.canUndo { onCommitClip(data, window?.title ?? "Screenshot") }; FloatingToast.show("Copied")
+        let pasteboard = copyPasteboard
+        let previous = (pasteboard.pasteboardItems ?? []).map { item -> NSPasteboardItem in
+            let copy = NSPasteboardItem()
+            for type in item.types { if let value = item.data(forType: type) { copy.setData(value, forType: type) } }
+            return copy
+        }
+        // Suppress before writing so the monitor does not record the same image a second time.
+        if pasteboard === NSPasteboard.general {
+            NotificationCenter.default.post(name: Notification.Name("io.clipdeck.suppressNextCapture"), object: nil)
+        }
+        pasteboard.clearContents()
+        guard (copyWriterForTesting?(pasteboard, data) ?? pasteboard.setData(data, forType: .png)) else {
+            if pasteboard === NSPasteboard.general {
+                NotificationCenter.default.post(name: Notification.Name("io.clipdeck.suppressNextCapture"), object: nil)
+            }
+            pasteboard.clearContents()
+            if !previous.isEmpty { pasteboard.writeObjects(previous) }
+            FloatingToast.show("Could not copy image")
+            return
+        }
+        if commitsUnmodifiedCopy || canvas.document.canUndo { onCommitClip(data, window?.title ?? "Screenshot") }
+        FloatingToast.show("Copied")
         window?.close()
     }
     @objc private func ocr() {
