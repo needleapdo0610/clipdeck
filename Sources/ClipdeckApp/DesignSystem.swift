@@ -218,8 +218,9 @@ public final class GlassSurfaceView: NSView {
         contentContainer.wantsLayer = true
 
         if #available(macOS 26.0, *) {
-            contentContainer.translatesAutoresizingMaskIntoConstraints = true
-            contentContainer.autoresizingMask = [.width, .height]
+            // Constraints, not an autoresizing mask: the mask let the content lag one layout
+            // pass behind the glass (1280 wide inside a 1520 drawer) after the panel resized.
+            contentContainer.translatesAutoresizingMaskIntoConstraints = false
             let glass = NSGlassEffectView()
             glass.style = .regular
             glass.cornerRadius = cornerRadius
@@ -227,6 +228,12 @@ public final class GlassSurfaceView: NSView {
                 glass.effectIsInteractive = true
             }
             glass.contentView = contentContainer
+            NSLayoutConstraint.activate([
+                contentContainer.leadingAnchor.constraint(equalTo: glass.leadingAnchor),
+                contentContainer.trailingAnchor.constraint(equalTo: glass.trailingAnchor),
+                contentContainer.topAnchor.constraint(equalTo: glass.topAnchor),
+                contentContainer.bottomAnchor.constraint(equalTo: glass.bottomAnchor)
+            ])
             glass.translatesAutoresizingMaskIntoConstraints = false
             addSubview(glass)
             NSLayoutConstraint.activate([
