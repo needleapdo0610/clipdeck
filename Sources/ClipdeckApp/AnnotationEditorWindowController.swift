@@ -564,7 +564,12 @@ private enum EditorPalette {
 class EditorBarButton: NSButton {
     enum Style { case icon, labeled, toggle, primary }
     var style: Style = .icon { didSet { needsDisplay = true } }
-    var isActive = false { didSet { needsDisplay = true } }
+    var isActive = false {
+        didSet {
+            needsDisplay = true
+            if style == .toggle && isActive != oldValue { NSAccessibility.post(element: self, notification: .valueChanged) }
+        }
+    }
     var symbolName: String? { didSet { needsDisplay = true } }
     var onHover: ((Bool) -> Void)?
     private var hovered = false { didSet { needsDisplay = true } }
