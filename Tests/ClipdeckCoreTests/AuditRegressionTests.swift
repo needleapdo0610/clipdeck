@@ -54,26 +54,7 @@ struct AuditHookIsolationTests {
                 }
             }
         }
-        #expect(hookCount == 12)
+        #expect(hookCount == 11)
     }
 
-    @Test("Drawer height clamping does not mutate persisted ClipdeckSettings")
-    func drawerHeightAuditDoesNotPersistSettings() throws {
-        let suite = "io.clipdeck.tests.audit-height." + UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        #expect(ClipdeckSettings().save(to: defaults))
-        let before = try #require(defaults.data(forKey: ClipdeckSettings.defaultsKey))
-        #expect(ClipdeckSettings.load(from: defaults).drawerHeight == nil)
-
-        // Simulating audit height preview (clamped in memory without invoking settings.save)
-        for previewHeight in [220.0, 460.0, 306.0] {
-            let clamped = DrawerLayoutMetrics.clampedHeight(previewHeight, visibleDisplayHeight: 900)
-            #expect(clamped >= DrawerLayoutMetrics.minHeight)
-        }
-
-        #expect(defaults.data(forKey: ClipdeckSettings.defaultsKey) == before)
-        #expect(ClipdeckSettings.load(from: defaults).drawerHeight == nil)
-    }
 }

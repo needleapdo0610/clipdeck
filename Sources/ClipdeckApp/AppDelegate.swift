@@ -73,11 +73,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         pasteQueueController.onPasteAll = { [weak self] items, plain in
             self?.drawer.pasteBulkFromQueue(items, plainText: plain)
         }
-        drawer.onResizeHeight = { [weak self] height in
-            guard let self else { return }
-            self.settings.drawerHeight = height
-            self.settings.save()
-        }
         drawer.onAddToPasteQueue = { [weak self] items in
             self?.pasteQueueController.enqueueFromDrawerAndShow(items)
         }
@@ -657,11 +652,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         center.addObserver(forName: Notification.Name("io.clipdeck.audit.suggestions"), object: nil, queue: .main) { [weak self] _ in
             self?.drawer?.show()
             self?.drawer?.toggleContextSuggestions(overrideContext: ActiveWindowContext(appBundleID: "com.apple.dt.Xcode", appName: "Xcode", windowTitle: "Clipdeck — SwiftUI Liquid Glass"))
-        }
-        center.addObserver(forName: Notification.Name("io.clipdeck.audit.drawerHeight"), object: nil, queue: .main) { [weak self] note in
-            let h = (note.userInfo?["height"] as? NSNumber)?.doubleValue ?? 220
-            self?.drawer?.show()
-            self?.drawer?.auditSetDrawerHeight(CGFloat(h))
         }
         center.addObserver(forName: Notification.Name("io.clipdeck.audit.editor"), object: nil, queue: .main) { [weak self] note in
             let mode = (note.userInfo?["mode"] as? String) ?? "text"

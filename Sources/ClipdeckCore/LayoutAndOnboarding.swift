@@ -1,23 +1,5 @@
 import Foundation
 
-// MARK: - #5 Resizable Drawer & Compact Mode
-
-public enum DrawerLayoutMetrics {
-    public static let minHeight: CGFloat = 210
-    public static let defaultHeight: CGFloat = 306
-    public static let compactThreshold: CGFloat = 250
-    public static let maxDisplayFraction: CGFloat = 0.55
-
-    public static func clampedHeight(_ requested: CGFloat, visibleDisplayHeight: CGFloat) -> CGFloat {
-        let upper = max(minHeight, min(520, floor(visibleDisplayHeight * maxDisplayFraction)))
-        return max(minHeight, min(upper, requested))
-    }
-
-    public static func isCompact(height: CGFloat) -> Bool {
-        height < compactThreshold
-    }
-}
-
 // MARK: - #7 First-Run Setup & Permission Guidance
 
 public struct PermissionStatus: Equatable, Sendable {
