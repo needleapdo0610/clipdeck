@@ -21,6 +21,8 @@ public struct DeletedClipSnapshot: Equatable, Sendable {
 public enum ClipUndoEntry: Equatable, Sendable {
     case deleteClips([DeletedClipSnapshot])
     case editLabels(clipID: String, previousTitle: String?, previousKeywords: [String])
+    /// Text, link or color content before an in-place edit; undo writes it back with `restoreClipContent`.
+    case editContent(previous: ClipItem)
 
     public var summary: String {
         switch self {
@@ -28,6 +30,8 @@ public enum ClipUndoEntry: Equatable, Sendable {
             return snapshots.count == 1 ? "Delete Clip" : "Delete \(snapshots.count) Clips"
         case .editLabels:
             return "Title Edit"
+        case .editContent:
+            return "Clip Edit"
         }
     }
 

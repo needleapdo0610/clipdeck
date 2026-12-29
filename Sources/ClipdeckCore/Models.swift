@@ -67,6 +67,9 @@ public struct ClipItem: Identifiable, Equatable, Codable, Sendable {
     /// User-given label, separate from the generated `title`. Nil or empty means none.
     public var customTitle: String?
     public var keywords: [String]
+    /// Formatting captured with text, link and code clips; nil when the source offered only plain text.
+    public var rtfData: Data? = nil
+    public var htmlData: String? = nil
 
     public init(
         id: String = UUID().uuidString,
@@ -90,7 +93,9 @@ public struct ClipItem: Identifiable, Equatable, Codable, Sendable {
         useCount: Int = 1,
         pinboardIDs: [String] = [],
         customTitle: String? = nil,
-        keywords: [String] = []
+        keywords: [String] = [],
+        rtfData: Data? = nil,
+        htmlData: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -114,10 +119,22 @@ public struct ClipItem: Identifiable, Equatable, Codable, Sendable {
         self.pinboardIDs = pinboardIDs
         self.customTitle = customTitle
         self.keywords = keywords
+        self.rtfData = rtfData
+        self.htmlData = htmlData
     }
 
     public var isPinned: Bool {
         !pinboardIDs.isEmpty
+    }
+
+    public var hasRichFormatting: Bool { rtfData != nil || htmlData != nil }
+
+    /// Text, code and links open the clip editor; colors open the color editor.
+    public var isContentEditable: Bool {
+        switch kind {
+        case .text, .code, .link, .color: return true
+        case .image, .file: return false
+        }
     }
 
     public var badgeSymbolName: String { isGIF ? "play.rectangle" : kind.symbolName }

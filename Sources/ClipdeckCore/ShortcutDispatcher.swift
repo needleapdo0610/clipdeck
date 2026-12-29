@@ -20,6 +20,8 @@ public enum DrawerShortcut: Equatable, Sendable {
     case transformUp
     case transformDown
     case editLabels
+    case createItem
+    case editItem
     case undo
     case escape
     case none
@@ -105,6 +107,16 @@ public enum ShortcutDispatcher {
         // ⌘R (key code 15)
         if command && !shift && keyCode == 15 {
             return .editLabels
+        }
+
+        // ⌘N (key code 45) creates a text or link clip.
+        if command && !shift && keyCode == 45 {
+            return .createItem
+        }
+
+        // ⌘E (key code 14) edits the selected clip's content.
+        if command && !shift && keyCode == 14 {
+            return .editItem
         }
 
         // ⌘Z (key code 6) undoes the last drawer change; a non-empty search being edited keeps text undo.

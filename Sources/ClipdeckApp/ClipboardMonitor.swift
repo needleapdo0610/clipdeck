@@ -174,13 +174,21 @@ public final class ClipboardMonitor: @unchecked Sendable {
         if let text = pb.string(forType: .string) {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
-            captureText(text, sourceName: sourceName, sourceBundle: sourceBundle, settings: settings)
+            captureText(
+                text,
+                rtf: RichTextSupport.boundedRTF(pb.data(forType: .rtf)),
+                html: RichTextSupport.sanitizeHTML(pb.string(forType: .html)),
+                sourceName: sourceName,
+                sourceBundle: sourceBundle,
+                settings: settings
+            )
         }
     }
 
-    private func captureText(_ text: String, sourceName: String?, sourceBundle: String?, settings: ClipdeckSettings) {
+    private func captureText(_ text: String, rtf: Data?, html: String?, sourceName: String?, sourceBundle: String?, settings: ClipdeckSettings) {
         let classified = ContentClassifier.classify(text: text)
-        let hash = DatabaseStore.sha256Hex("text:\(text)")
+        let keepsFormatting = [ClipKind.text, .link, .code].contains(classified.kind)
+        let hash = ClipDraft.contentHash(forText: text)
         let item = ClipItem(
             kind: classified.kind,
             contentHash: hash,
@@ -192,7 +200,9 @@ public final class ClipboardMonitor: @unchecked Sendable {
             colorHex: classified.colorHex,
             sourceAppName: sourceName,
             sourceBundleID: sourceBundle,
-            byteSize: text.utf8.count
+            byteSize: text.utf8.count,
+            rtfData: keepsFormatting ? rtf : nil,
+            htmlData: keepsFormatting ? html : nil
         )
         do {
             try store.insertOrBump(item)

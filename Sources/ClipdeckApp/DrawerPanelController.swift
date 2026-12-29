@@ -73,6 +73,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     }
     private var dragLeftDrawer = false
     private var dropHighlightLayer: CALayer?
+    /// The open clip or color editor; the drawer hides while it is shown and returns when it closes.
+    private var contentEditor: NSWindowController?
 
     public init(
         store: DatabaseStore,
@@ -259,6 +261,9 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             self?.onOpenSettings()
         }
 
+        let newClipBtn = CircularGlassButton(symbolName: "plus", size: 28, iconPointSize: 12, tooltip: "New Clip (⌘N)")
+        newClipBtn.onClick = { [weak self] in self?.createClip() }
+
         let captureBtn = CircularGlassButton(symbolName: "camera.viewfinder", size: 28, iconPointSize: 12, tooltip: "Capture screenshot")
         captureBtn.onClick = { [weak self, weak captureBtn] in
             guard let self, let button = captureBtn else { return }
@@ -268,6 +273,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             }
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height), in: button)
         }
+        topBar.addSubview(newClipBtn)
         topBar.addSubview(captureBtn)
         topBar.addSubview(brandIcon)
         topBar.addSubview(pinCapsule)
@@ -291,7 +297,9 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             filterCapsule.trailingAnchor.constraint(equalTo: countLabel.leadingAnchor, constant: -10),
             filterCapsule.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
-            countLabel.trailingAnchor.constraint(equalTo: captureBtn.leadingAnchor, constant: -10),
+            countLabel.trailingAnchor.constraint(equalTo: newClipBtn.leadingAnchor, constant: -10),
+            newClipBtn.trailingAnchor.constraint(equalTo: captureBtn.leadingAnchor, constant: -6),
+            newClipBtn.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
             captureBtn.trailingAnchor.constraint(equalTo: settingsBtn.leadingAnchor, constant: -6),
             captureBtn.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
             countLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
@@ -336,7 +344,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
 
         // Bottom Keyboard Hint Bar
-        let hintLabel = NSTextField(labelWithString: "⏎ Paste   ·   ⇧⏎ Plain   ·   ⌘1–9 Quick   ·   Space Preview   ·   ⌘K Transform   ·   ⌘R Title   ·   ⌫ Delete   ·   Esc Close")
+        let hintLabel = NSTextField(labelWithString: "⏎ Paste   ·   ⇧⏎ Plain   ·   ⌘1–9 Quick   ·   Space Preview   ·   ⌘K Transform   ·   ⌘R Title   ·   ⌘E Edit   ·   ⌘N New   ·   ⌫ Delete   ·   Esc Close")
         hintLabel.font = NordTheme.monoFont(size: 9.5, weight: .regular)
         hintLabel.textColor = NSColor.white.withAlphaComponent(0.36)
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -926,6 +934,14 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         card.onClearLabels = { [weak self] in
             self?.saveLabels(clipID: item.id, title: nil, keywords: [])
         }
+        card.onEditContent = { [weak self, weak card] in
+            guard let self, let card, let index = self.index(of: card) else { return }
+            self.selectCard(at: index)
+            self.editContent(item)
+        }
+        card.includesRichTextOnDrag = { [weak self] in
+            !(self?.settingsProvider().pastePlainTextByDefault ?? false)
+        }
         card.onTogglePinboard = { [weak self] boardID in
             guard let self else { return }
             if item.pinboardIDs.contains(boardID) {
@@ -979,6 +995,60 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         }
     }
 
+    // MARK: - Create and edit content
+
+    private func createClip() {
+        let editor = ClipEditorWindowController(store: store, mode: .create(pinboardID: state.activePinboardID))
+        editor.onSaved = { [weak self] clipID, pinboardID, undo in
+            self?.finishContentEdit(clipID: clipID, pinboardID: pinboardID, undo: undo)
+        }
+        editor.onClose = { [weak self, weak editor] in self?.contentEditorClosed(editor) }
+        presentContentEditor(editor, show: editor.present)
+    }
+
+    /// Opens the color editor for color clips and the clip editor for text, code and links.
+    private func editContent(_ item: ClipItem) {
+        guard item.isContentEditable else { return }
+        if item.kind == .color {
+            let editor = ColorEditorWindowController(store: store, item: item)
+            editor.onSaved = { [weak self] clipID, undo in
+                self?.finishContentEdit(clipID: clipID, pinboardID: item.pinboardIDs.first, undo: undo)
+            }
+            editor.onClose = { [weak self, weak editor] in self?.contentEditorClosed(editor) }
+            presentContentEditor(editor, show: editor.present)
+        } else {
+            let editor = ClipEditorWindowController(store: store, mode: .edit(item))
+            editor.onSaved = { [weak self] clipID, _, undo in
+                self?.finishContentEdit(clipID: clipID, pinboardID: item.pinboardIDs.first, undo: undo)
+            }
+            editor.onClose = { [weak self, weak editor] in self?.contentEditorClosed(editor) }
+            presentContentEditor(editor, show: editor.present)
+        }
+    }
+
+    /// The drawer panel floats above normal windows, so it steps aside while an editor is open.
+    private func presentContentEditor(_ editor: NSWindowController, show: () -> Void) {
+        let previous = contentEditor
+        contentEditor = nil
+        previous?.close()
+        labelsEditor.dismiss()
+        dismiss(animated: false)
+        contentEditor = editor
+        show()
+    }
+
+    private func finishContentEdit(clipID: String, pinboardID: String?, undo: ClipUndoEntry?) {
+        if let undo { recordUndo(undo) }
+        if !isVisible { show() }
+        revealRestoredClip(clipID, pinboardID: pinboardID)
+    }
+
+    private func contentEditorClosed(_ editor: NSWindowController?) {
+        guard let editor, contentEditor === editor else { return }
+        contentEditor = nil
+        if !isVisible { show() }
+    }
+
     // MARK: - Undo
 
     private func recordUndo(_ entry: ClipUndoEntry) {
@@ -1016,6 +1086,9 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
                     guard try store.getClip(id: clipID) != nil else { throw ClipRestoreError.clipMissing }
                     try store.setLabels(clipID: clipID, customTitle: previousTitle, keywords: previousKeywords)
                     outcome = .success((clipID: clipID, pinboardID: nil))
+                case .editContent(let previous):
+                    try store.restoreClipContent(previous)
+                    outcome = .success((clipID: previous.id, pinboardID: previous.pinboardIDs.first))
                 }
             } catch {
                 outcome = .failure(error)
@@ -1202,16 +1275,22 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         }
     }
 
+    /// Plain-text copies, and every copy while "paste plain text by default" is on, carry only the string.
     private func copyItem(_ item: ClipItem, plainText: Bool = false) {
         let pb = NSPasteboard.general
         monitor.suppressNextCapture()
         pb.clearContents()
+        let includesRichText = !plainText && !settingsProvider().pastePlainTextByDefault
 
         if !plainText, item.kind == .image, item.imagePath != nil {
             DragWriters.write(DragPayloadBuilder.payload(for: item), to: pb)
         } else if !plainText, item.kind == .file, !item.filePaths.isEmpty {
             let urls = item.filePaths.map { URL(fileURLWithPath: $0) as NSURL }
             pb.writeObjects(urls)
+        } else if includesRichText, item.hasRichFormatting, item.kind != .color {
+            let plain = DragPayload.Representation(type: NSPasteboard.PasteboardType.string.rawValue, value: .string(item.textContent))
+            let payload = DragPayload(items: [[plain] + DragPayloadBuilder.richTextRepresentations(for: item)])
+            pb.writeObjects(DragWriters.pasteboardItems(for: payload))
         } else {
             pb.setString(item.textContent, forType: .string)
         }
@@ -1356,6 +1435,13 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             slot.scrollToVisible(slot.bounds.insetBy(dx: -24, dy: 0))
             let card: NSView = realize(state.selectedIndex) ?? slot
             editLabels(clips[state.selectedIndex], anchoredTo: card)
+            return true
+        case .createItem:
+            createClip()
+            return true
+        case .editItem:
+            guard state.selectedIndex < clips.count, clips[state.selectedIndex].isContentEditable else { return false }
+            editContent(clips[state.selectedIndex])
             return true
         case .deleteClip:
             guard state.selectedIndex < clips.count else { return true }

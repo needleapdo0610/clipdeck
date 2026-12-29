@@ -56,6 +56,10 @@ public final class ClipCardView: FirstClickView {
     public var pinboardsProvider: (() -> [Pinboard])?
     public var onEditLabels: (() -> Void)?
     public var onClearLabels: (() -> Void)?
+    /// Opens the content editor; offered for text, code, link and color clips.
+    public var onEditContent: (() -> Void)?
+    /// False while the user pastes plain text by default, so drags carry only the plain string.
+    public var includesRichTextOnDrag: () -> Bool = { true }
     /// Saves a title edited inline on the card (keywords unchanged).
     public var onSaveTitle: ((String?) -> Void)?
     private var titleField: NSTextField?
@@ -912,6 +916,9 @@ public final class ClipCardView: FirstClickView {
             menu.addItem(item)
         }
         add("Copy  ⌘C", #selector(menuCopy))
+        if canEditContent {
+            add("Edit  ⌘E", #selector(menuEditContent))
+        }
         if item.kind == .image {
             add("Edit / Annotate", #selector(menuEditImage))
             add("Copy Text (OCR)", #selector(menuOCRImage))
@@ -1040,6 +1047,9 @@ public final class ClipCardView: FirstClickView {
 
         addOpenItems(to: menu)
 
+        if canEditContent {
+            let editContent = NSMenuItem(title: "Edit  ⌘E", action: #selector(menuEditContent), keyEquivalent: ""); editContent.target = self; menu.addItem(editContent)
+        }
         if item.kind == .image {
             let edit = NSMenuItem(title: "Edit / Annotate", action: #selector(menuEditImage), keyEquivalent: ""); edit.target = self; menu.addItem(edit)
             let ocr = NSMenuItem(title: "Copy Text (OCR)", action: #selector(menuOCRImage), keyEquivalent: ""); ocr.target = self; menu.addItem(ocr)
@@ -1082,6 +1092,11 @@ public final class ClipCardView: FirstClickView {
         NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
 
+    private var canEditContent: Bool {
+        onEditContent != nil && item.isContentEditable
+    }
+
+    @objc private func menuEditContent() { onEditContent?() }
     @objc private func menuEditImage() { onEditImage?() }
     @objc private func menuOCRImage() { onOCRImage?() }
     @objc private func menuPaste() { onPaste?(false) }

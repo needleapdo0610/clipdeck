@@ -91,7 +91,7 @@ extension ClipCardView: NSDraggingSource {
     }
 
     func beginCardDrag(with event: NSEvent) {
-        let payload = DragPayloadBuilder.payload(for: item)
+        let payload = DragPayloadBuilder.payload(for: item, includeRichText: includesRichTextOnDrag())
         let writers = DragWriters.pasteboardItems(for: payload)
         guard !writers.isEmpty else { return }
 

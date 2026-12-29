@@ -13,6 +13,8 @@ A fast, local-first macOS horizontal clipboard drawer built with pure AppKit, Co
 - **Editable Pinboards**: Right-click a pinboard pill to rename, move, recolor, or delete it, including SNIPPETS and MEMES. The Edit button beside + opens a pinboard manager with reorder buttons, delete, and an inline add field. ALL stays first and cannot be removed. Deleted default pinboards are not recreated on the next launch. Deleting a pinboard unlinks its clips and leaves clipboard history intact.
 - **Pinboards**: Organize frequently used snippets, commands, and color tokens into permanent tabs that are never pruned by history limits.
 - **Titles & Keywords (⌘R)**: Give any clip a custom title and keywords so you remember what a saved meme, link, or snippet is for. The title replaces the type label on the card, and keywords show as a row of small chips. Click the card's badge (type label or title) or its chips, choose **Rename & Keywords…** from the right-click menu, or press ⌘R to edit; in a pinboard tab, hovering an unlabeled card offers **＋ Add title**. Separate keywords with commas (including ， and 、) or spaces. Search in the current tab matches titles and keywords (case-insensitive, including Chinese substrings) and lists those matches first. Items in a pinboard are separate copies, so their titles are found in that pinboard's tab; through the MCP server, use `search_clipboard` for history and `get_pinboard_items` with a `query` for a pinboard.
+- **Rich Text**: Text, code, and link clips keep the RTF and HTML they were copied with (up to 512 KB each; larger formatting falls back to plain text). HTML is stored without scripts, embedded frames, event handlers, or remote image sources. Paste, copy, and drag write the formatting back; plain-text paste, or **Paste as plain text by default** in Settings, writes only the text.
+- **Create and Edit Clips (⌘N, ⌘E)**: The + button or ⌘N opens an editor for a new text or link clip, added to the current pinboard when one is open. ⌘E or **Edit** in a card's menu edits text, code, and links in place, with bold, italic, underline, and link formatting for text. Color clips open a color editor with a swatch, the system color panel, an eyedropper, and a HEX field. Invalid input is reported inline and keeps your draft. ⌘Z undoes an edit.
 - **Developer Transforms (⌘K)**: Pretty-print/minify JSON, strip URL tracking parameters, URL encode/decode, Base64 encode/decode, whitespace normalization, and case conversions with live previews.
 - **Privacy First**: Automatically ignores concealed/transient pasteboard types (org.nspasteboard.ConcealedType, etc.) and password managers (1Password, Keychain Access, Bitwarden, KeePassXC, Dashlane, LastPass), with optional preview masking for API keys and Bearer tokens. Zero cloud sync, zero telemetry.
 - **Built-in Local MCP Server (clipdeck-mcp)**: Read-only stdio JSON-RPC 2.0 server so Claude Code or Codex can search recent clips and pinboards locally.
@@ -52,6 +54,9 @@ In Settings, enable or disable the four screenshot shortcuts and click a shortcu
 | Space | Toggle Quick Preview sheet |
 | ⌘K | Open Transform & Paste popover |
 | ⌘R | Edit the selected clip's title and keywords |
+| ⌘N | Create a new text or link clip |
+| ⌘E | Edit the selected text, code, link, or color clip in place |
+| ⌘Z | Undo the last deletion, title edit, or content edit |
 | ⌫ / ⌘⌫ | Delete selected clip |
 | Esc / Click outside | Dismiss immediately |
 

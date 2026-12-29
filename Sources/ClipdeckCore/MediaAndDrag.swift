@@ -214,13 +214,17 @@ public enum DragPayloadBuilder {
     public static let fileURLType = "public.file-url"
     public static let urlType = "public.url"
     public static let stringType = "public.utf8-plain-text"
+    public static let rtfType = "public.rtf"
+    public static let htmlType = "public.html"
 
     /// Builds the pasteboard payload for item.
     /// Images and GIFs carry BOTH the durable file URL and the raw image bytes.
     /// Files carry real file URLs. Links carry a URL plus the plain string.
-    /// Text, code and colors carry the plain string.
+    /// Text, code and colors carry the plain string. With `includeRichText`, text, code and links
+    /// also carry their stored RTF and HTML.
     public static func payload(
         for item: ClipItem,
+        includeRichText: Bool = true,
         fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
         readFile: (String) -> Data? = { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
     ) -> DragPayload {
@@ -265,10 +269,23 @@ public enum DragPayloadBuilder {
                 reps.append(.init(type: urlType, value: .string(url.absoluteString)))
             }
             reps.append(.init(type: stringType, value: .string(trimmed)))
+            if includeRichText { reps += richTextRepresentations(for: item) }
             return DragPayload(items: [reps])
 
-        case .text, .code, .color:
+        case .text, .code:
+            var reps: [DragPayload.Representation] = [idRep, .init(type: stringType, value: .string(item.textContent))]
+            if includeRichText { reps += richTextRepresentations(for: item) }
+            return DragPayload(items: [reps])
+
+        case .color:
             return DragPayload(items: [[idRep, .init(type: stringType, value: .string(item.textContent))]])
         }
+    }
+
+    public static func richTextRepresentations(for item: ClipItem) -> [DragPayload.Representation] {
+        var reps: [DragPayload.Representation] = []
+        if let rtf = item.rtfData { reps.append(.init(type: rtfType, value: .data(rtf))) }
+        if let html = item.htmlData { reps.append(.init(type: htmlType, value: .string(html))) }
+        return reps
     }
 }

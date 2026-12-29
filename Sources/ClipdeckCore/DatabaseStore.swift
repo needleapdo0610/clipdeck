@@ -18,6 +18,16 @@ public enum DatabaseError: Error, LocalizedError {
     }
 }
 
+public enum ClipEditError: Error, LocalizedError, Equatable {
+    case duplicateContent
+
+    public var errorDescription: String? {
+        switch self {
+        case .duplicateContent: return "The same content is already saved as another clip."
+        }
+    }
+}
+
 public final class DatabaseStore: @unchecked Sendable {
     private var db: OpaquePointer?
     private let lock = NSRecursiveLock()
@@ -26,6 +36,11 @@ public final class DatabaseStore: @unchecked Sendable {
     private var hasLabelColumns = true
     /// Set when the label columns could not be added or backed up; the app keeps running without labels.
     public private(set) var labelMigrationWarning: String?
+    /// False for a read-only open of an older database, or when the rich text migration was skipped.
+    private var hasRichTextColumns = true
+    /// Set when the rich text columns could not be added or backed up; clips then keep plain text only.
+    public private(set) var richTextMigrationWarning: String?
+    public static let richTextMigratedKey = "rich_text_migrated"
 
     public init(path: String = ClipdeckPaths.databaseURL.path, readOnly: Bool = false) throws {
         self.path = path
@@ -51,6 +66,7 @@ public final class DatabaseStore: @unchecked Sendable {
             try migrate()
         }
         hasLabelColumns = columnExists("clips", "custom_title") && columnExists("clips", "keywords_json")
+        hasRichTextColumns = richTextColumnsExist
     }
 
     /// Columns read by `readClipRow`, in index order.
@@ -60,8 +76,13 @@ public final class DatabaseStore: @unchecked Sendable {
         clips.url_host, clips.code_language, clips.color_hex, clips.image_path, clips.thumbnail_path, \
         clips.file_paths_json, clips.ocr_text, clips.source_app_name, clips.source_bundle_id, \
         clips.byte_size, clips.created_at, clips.updated_at, clips.use_count, \
-        \(hasLabelColumns ? "clips.custom_title, clips.keywords_json" : "NULL, '[]'")
+        \(hasLabelColumns ? "clips.custom_title, clips.keywords_json" : "NULL, '[]'"), \
+        \(hasRichTextColumns ? "clips.rtf_data, clips.html_data" : "NULL, NULL")
         """
+    }
+
+    private var richTextColumnsExist: Bool {
+        columnExists("clips", "rtf_data") && columnExists("clips", "html_data")
     }
 
     deinit {
@@ -168,24 +189,48 @@ public final class DatabaseStore: @unchecked Sendable {
         // Must run before separatePinboardCopies, whose copyClip reads these columns.
         // A failure here disables titles and keywords instead of stopping the app from opening.
         do {
-            try backupBeforeLabelMigration()
+            if !(columnExists("clips", "custom_title") && columnExists("clips", "keywords_json")) {
+                try backupBeforeMigration(suffix: "labels")
+            }
             try addLabelColumns()
         } catch {
             labelMigrationWarning = "Titles and keywords are unavailable: " + error.localizedDescription
             NSLog("Clipdeck label migration failed: %@", error.localizedDescription)
         }
         hasLabelColumns = columnExists("clips", "custom_title") && columnExists("clips", "keywords_json")
+        // Same failure handling as labels: without a backup the columns are not added and clips stay plain text.
+        do {
+            try migrateRichTextColumns()
+        } catch {
+            richTextMigrationWarning = "Rich text formatting is unavailable: " + error.localizedDescription
+            NSLog("Clipdeck rich text migration failed: %@", error.localizedDescription)
+        }
+        hasRichTextColumns = richTextColumnsExist
         try separatePinboardCopies()
     }
 
-    /// Copies the database (including its WAL) next to itself before the label columns are added.
-    /// Skipped for new or in-memory databases and when both columns already exist.
-    private func backupBeforeLabelMigration() throws {
+    private func migrateRichTextColumns() throws {
+        if !richTextColumnsExist {
+            try backupBeforeMigration(suffix: "rich-text")
+            if !columnExists("clips", "rtf_data") {
+                try execute("ALTER TABLE clips ADD COLUMN rtf_data BLOB;")
+            }
+            if !columnExists("clips", "html_data") {
+                try execute("ALTER TABLE clips ADD COLUMN html_data TEXT;")
+            }
+        }
+        if try metaValue(Self.richTextMigratedKey) != "1" {
+            try setMetaValue(Self.richTextMigratedKey, "1")
+        }
+    }
+
+    /// Copies the database (including its WAL) next to itself as `<path>.before-<suffix>.bak` before a
+    /// schema change. Skipped for new, empty or in-memory databases.
+    private func backupBeforeMigration(suffix: String) throws {
         guard path != ":memory:",
-              !(columnExists("clips", "custom_title") && columnExists("clips", "keywords_json")),
               (try? scalarText("SELECT COUNT(*) FROM clips;", [])) != "0" else { return }
         // One fixed name: an existing backup is from the first attempt and is kept as is.
-        let destination = path + ".before-labels.bak"
+        let destination = path + ".before-\(suffix).bak"
         var isDirectory: ObjCBool = false
         if FileManager.default.fileExists(atPath: destination, isDirectory: &isDirectory) {
             guard isDirectory.boolValue else { return }
@@ -274,16 +319,25 @@ public final class DatabaseStore: @unchecked Sendable {
     /// Inserts an independent pinboard copy of a clip. Media paths are shared; a file is only deleted once no clip uses it.
     private func copyClip(id: String) throws -> String {
         let newID = UUID().uuidString
-        let labelColumns = hasLabelColumns ? ", custom_title, keywords_json" : ""
-        let labelValues = hasLabelColumns ? ", custom_title, keywords_json" : ""
+        var optionalColumns = hasLabelColumns ? ", custom_title, keywords_json" : ""
+        if hasRichTextColumns { optionalColumns += ", rtf_data, html_data" }
         try run("""
         INSERT INTO clips (id, kind, content_hash, text_content, title, subtitle, url_host, code_language, color_hex,
-            image_path, thumbnail_path, file_paths_json, ocr_text, source_app_name, source_bundle_id, byte_size, created_at, updated_at, use_count, in_history\(labelColumns))
-        SELECT ?, kind, content_hash || ':pinboard:' || ?, text_content, title, subtitle, url_host, code_language, color_hex,
-            image_path, thumbnail_path, file_paths_json, ocr_text, source_app_name, source_bundle_id, byte_size, created_at, updated_at, use_count, 0\(labelValues)
+            image_path, thumbnail_path, file_paths_json, ocr_text, source_app_name, source_bundle_id, byte_size, created_at, updated_at, use_count, in_history\(optionalColumns))
+        SELECT ?, kind, content_hash || '\(Self.pinboardHashMarker)' || ?, text_content, title, subtitle, url_host, code_language, color_hex,
+            image_path, thumbnail_path, file_paths_json, ocr_text, source_app_name, source_bundle_id, byte_size, created_at, updated_at, use_count, 0\(optionalColumns)
         FROM clips WHERE id = ?;
         """, [newID, newID, id])
         return newID
+    }
+
+    private static let pinboardHashMarker = ":pinboard:"
+
+    /// Pinboard copies keep a per-copy hash so they never collide with history. Idempotent, because
+    /// undo passes back a hash that already carries the suffix.
+    private static func pinboardCopyHash(_ hash: String, copyID: String) -> String {
+        let suffix = pinboardHashMarker + copyID
+        return hash.hasSuffix(suffix) ? hash : hash + suffix
     }
 
     public static func sha256Hex(_ data: Data) -> String {
@@ -302,7 +356,11 @@ public final class DatabaseStore: @unchecked Sendable {
 
         if let existing = try fetchClipByHash(item.contentHash) {
             let now = Date().timeIntervalSince1970
-            let sql = "UPDATE clips SET updated_at = ?, use_count = use_count + 1, source_app_name = coalesce(?, source_app_name), source_bundle_id = coalesce(?, source_bundle_id) WHERE id = ?;"
+            // The hash covers plain text only, so the latest copy's formatting replaces the stored pair;
+            // a plain-only copy of the same text keeps the formatting already stored.
+            let replacesRichText = hasRichTextColumns && item.hasRichFormatting
+            let richAssignments = replacesRichText ? ", rtf_data = ?, html_data = ?" : ""
+            let sql = "UPDATE clips SET updated_at = ?, use_count = use_count + 1, source_app_name = coalesce(?, source_app_name), source_bundle_id = coalesce(?, source_bundle_id)\(richAssignments) WHERE id = ?;"
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
                 throw DatabaseError.prepareFailed(lastErrorMessage())
@@ -311,52 +369,101 @@ public final class DatabaseStore: @unchecked Sendable {
             sqlite3_bind_double(stmt, 1, now)
             bindOptionalText(stmt, 2, item.sourceAppName)
             bindOptionalText(stmt, 3, item.sourceBundleID)
-            sqlite3_bind_text(stmt, 4, existing.id, -1, SQLITE_TRANSIENT)
+            var next: Int32 = 4
+            if replacesRichText {
+                bindOptionalBlob(stmt, next, item.rtfData)
+                bindOptionalText(stmt, next + 1, item.htmlData)
+                next += 2
+            }
+            sqlite3_bind_text(stmt, next, existing.id, -1, SQLITE_TRANSIENT)
             guard sqlite3_step(stmt) == SQLITE_DONE else {
                 throw DatabaseError.stepFailed(lastErrorMessage())
             }
             return (try getClip(id: existing.id)) ?? existing
         }
 
-        let sql = """
-        INSERT INTO clips (
-            id, kind, content_hash, text_content, title, subtitle,
-            url_host, code_language, color_hex, image_path, thumbnail_path,
-            file_paths_json, ocr_text, source_app_name, source_bundle_id,
-            byte_size, created_at, updated_at, use_count
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-        """
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-            throw DatabaseError.prepareFailed(lastErrorMessage())
-        }
-        defer { sqlite3_finalize(stmt) }
-
-        let filesJSON = (try? String(data: JSONEncoder().encode(item.filePaths), encoding: .utf8)) ?? "[]"
-        sqlite3_bind_text(stmt, 1, item.id, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 2, item.kind.rawValue, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 3, item.contentHash, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 4, item.textContent, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 5, item.title, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(stmt, 6, item.subtitle, -1, SQLITE_TRANSIENT)
-        bindOptionalText(stmt, 7, item.urlHost)
-        bindOptionalText(stmt, 8, item.codeLanguage)
-        bindOptionalText(stmt, 9, item.colorHex)
-        bindOptionalText(stmt, 10, item.imagePath)
-        bindOptionalText(stmt, 11, item.thumbnailPath)
-        sqlite3_bind_text(stmt, 12, filesJSON, -1, SQLITE_TRANSIENT)
-        bindOptionalText(stmt, 13, item.ocrText)
-        bindOptionalText(stmt, 14, item.sourceAppName)
-        bindOptionalText(stmt, 15, item.sourceBundleID)
-        sqlite3_bind_int(stmt, 16, Int32(item.byteSize))
-        sqlite3_bind_double(stmt, 17, item.createdAt.timeIntervalSince1970)
-        sqlite3_bind_double(stmt, 18, item.updatedAt.timeIntervalSince1970)
-        sqlite3_bind_int(stmt, 19, Int32(item.useCount))
-
-        guard sqlite3_step(stmt) == SQLITE_DONE else {
-            throw DatabaseError.stepFailed(lastErrorMessage())
-        }
+        try insertClipRow(item, inHistory: true)
         return item
+    }
+
+    /// Replaces a clip's content in place (#34, #37). Dates, use count, labels and pinboards are kept, so
+    /// undo can write the previous values back. The clips_au trigger keeps the search index in sync.
+    /// Throws `ClipRestoreError.clipMissing` when the clip is gone and `ClipEditError.duplicateContent`
+    /// when another clip already holds the same content; the database is unchanged in both cases.
+    public func updateClipContent(
+        clipID: String,
+        kind: ClipKind,
+        textContent: String,
+        title: String,
+        contentHash: String,
+        rtfData: Data?,
+        htmlData: String?,
+        colorHex: String?,
+        subtitle: String = "",
+        urlHost: String? = nil,
+        codeLanguage: String? = nil
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try execute("BEGIN IMMEDIATE;")
+        do {
+            guard let inHistory = try scalarText("SELECT in_history FROM clips WHERE id = ?;", [clipID]) else {
+                throw ClipRestoreError.clipMissing
+            }
+            let storedHash = inHistory == "0" ? Self.pinboardCopyHash(contentHash, copyID: clipID) : contentHash
+            if try scalarText("SELECT COUNT(*) FROM clips WHERE content_hash = ? AND id <> ?;", [storedHash, clipID]) != "0" {
+                throw ClipEditError.duplicateContent
+            }
+            var assignments = "kind = ?, text_content = ?, title = ?, subtitle = ?, url_host = ?, code_language = ?, color_hex = ?, content_hash = ?, byte_size = ?"
+            if hasRichTextColumns { assignments += ", rtf_data = ?, html_data = ?" }
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "UPDATE clips SET \(assignments) WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK else {
+                throw DatabaseError.prepareFailed(lastErrorMessage())
+            }
+            sqlite3_bind_text(stmt, 1, kind.rawValue, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(stmt, 2, textContent, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(stmt, 3, title, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(stmt, 4, subtitle, -1, SQLITE_TRANSIENT)
+            bindOptionalText(stmt, 5, urlHost)
+            bindOptionalText(stmt, 6, codeLanguage)
+            bindOptionalText(stmt, 7, colorHex)
+            sqlite3_bind_text(stmt, 8, storedHash, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_int64(stmt, 9, Int64(textContent.utf8.count))
+            var next: Int32 = 10
+            if hasRichTextColumns {
+                bindOptionalBlob(stmt, next, rtfData)
+                bindOptionalText(stmt, next + 1, htmlData)
+                next += 2
+            }
+            sqlite3_bind_text(stmt, next, clipID, -1, SQLITE_TRANSIENT)
+            let rc = sqlite3_step(stmt)
+            let failure = rc == SQLITE_DONE ? nil : lastErrorMessage()
+            let changed = sqlite3_changes(db) > 0
+            sqlite3_finalize(stmt)
+            if let failure { throw DatabaseError.stepFailed(failure) }
+            guard changed else { throw ClipRestoreError.clipMissing }
+            try execute("COMMIT;")
+        } catch {
+            try? execute("ROLLBACK;")
+            throw error
+        }
+    }
+
+    /// Writes a clip's content as it was before `updateClipContent`, for undo.
+    public func restoreClipContent(_ previous: ClipItem) throws {
+        try updateClipContent(
+            clipID: previous.id,
+            kind: previous.kind,
+            textContent: previous.textContent,
+            title: previous.title,
+            contentHash: previous.contentHash,
+            rtfData: previous.rtfData,
+            htmlData: previous.htmlData,
+            colorHex: previous.colorHex,
+            subtitle: previous.subtitle,
+            urlHost: previous.urlHost,
+            codeLanguage: previous.codeLanguage
+        )
     }
 
     public func updateOCRText(clipID: String, text: String) throws {
@@ -690,12 +797,16 @@ public final class DatabaseStore: @unchecked Sendable {
     /// Caller holds the lock. The clips_ai trigger keeps the search index in sync.
     @discardableResult
     private func insertClipRow(_ item: ClipItem, inHistory: Bool, ignoreConflicts: Bool = false) throws -> Bool {
-        let labelColumns = hasLabelColumns ? ", custom_title, keywords_json" : ""
-        let labelValues = hasLabelColumns ? ", ?, ?" : ""
+        var optionalColumns = hasLabelColumns ? ", custom_title, keywords_json" : ""
+        var optionalValues = hasLabelColumns ? ", ?, ?" : ""
+        if hasRichTextColumns {
+            optionalColumns += ", rtf_data, html_data"
+            optionalValues += ", ?, ?"
+        }
         let sql = """
         INSERT \(ignoreConflicts ? "OR IGNORE " : "")INTO clips (id, kind, content_hash, text_content, title, subtitle, url_host, code_language, color_hex,
-            image_path, thumbnail_path, file_paths_json, ocr_text, source_app_name, source_bundle_id, byte_size, created_at, updated_at, use_count, in_history\(labelColumns))
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?\(labelValues));
+            image_path, thumbnail_path, file_paths_json, ocr_text, source_app_name, source_bundle_id, byte_size, created_at, updated_at, use_count, in_history\(optionalColumns))
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?\(optionalValues));
         """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
@@ -723,9 +834,15 @@ public final class DatabaseStore: @unchecked Sendable {
         sqlite3_bind_double(stmt, 18, item.updatedAt.timeIntervalSince1970)
         sqlite3_bind_int64(stmt, 19, Int64(item.useCount))
         sqlite3_bind_int(stmt, 20, inHistory ? 1 : 0)
+        var next: Int32 = 21
         if hasLabelColumns {
-            bindOptionalText(stmt, 21, ClipLabels.normalizedTitle(item.customTitle))
-            sqlite3_bind_text(stmt, 22, Self.keywordsJSON(ClipLabels.normalize(item.keywords)), -1, SQLITE_TRANSIENT)
+            bindOptionalText(stmt, next, ClipLabels.normalizedTitle(item.customTitle))
+            sqlite3_bind_text(stmt, next + 1, Self.keywordsJSON(ClipLabels.normalize(item.keywords)), -1, SQLITE_TRANSIENT)
+            next += 2
+        }
+        if hasRichTextColumns {
+            bindOptionalBlob(stmt, next, item.rtfData)
+            bindOptionalText(stmt, next + 1, item.htmlData)
         }
         guard sqlite3_step(stmt) == SQLITE_DONE else {
             throw DatabaseError.stepFailed(lastErrorMessage())
@@ -850,7 +967,7 @@ public final class DatabaseStore: @unchecked Sendable {
         defer { sqlite3_finalize(stmt) }
         var rows: [(item: ClipItem, inHistory: Bool)] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
-            rows.append((readClipRow(stmt), sqlite3_column_int(stmt, 21) != 0))
+            rows.append((readClipRow(stmt), sqlite3_column_int(stmt, 23) != 0))
         }
         return rows
     }
@@ -1173,13 +1290,31 @@ public final class DatabaseStore: @unchecked Sendable {
             updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 17)),
             useCount: Int(sqlite3_column_int(stmt, 18)),
             customTitle: columnText(stmt, 19),
-            keywords: keywords
+            keywords: keywords,
+            rtfData: columnBlob(stmt, 21),
+            htmlData: columnText(stmt, 22)
         )
     }
 
     private func columnText(_ stmt: OpaquePointer?, _ idx: Int32) -> String? {
         guard let cStr = sqlite3_column_text(stmt, idx) else { return nil }
         return String(cString: cStr)
+    }
+
+    private func columnBlob(_ stmt: OpaquePointer?, _ idx: Int32) -> Data? {
+        let count = Int(sqlite3_column_bytes(stmt, idx))
+        guard let bytes = sqlite3_column_blob(stmt, idx), count > 0 else { return nil }
+        return Data(bytes: bytes, count: count)
+    }
+
+    private func bindOptionalBlob(_ stmt: OpaquePointer?, _ idx: Int32, _ value: Data?) {
+        guard let value, !value.isEmpty else {
+            sqlite3_bind_null(stmt, idx)
+            return
+        }
+        _ = value.withUnsafeBytes { buffer in
+            sqlite3_bind_blob(stmt, idx, buffer.baseAddress, Int32(buffer.count), SQLITE_TRANSIENT)
+        }
     }
 
     private func bindOptionalText(_ stmt: OpaquePointer?, _ idx: Int32, _ value: String?) {
