@@ -842,7 +842,7 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
     private var row3: NSStackView!
     private var row3Height: NSLayoutConstraint?
     private var paddingControls: [NSView] = []
-    private var frameButton: NSButton!
+    private var frameButton: EditorBarButton!
     private var undoButton: EditorBarButton!
     private var redoButton: EditorBarButton!
     private let hintLabel = makeLabel(12, color: EditorPalette.text.withAlphaComponent(0.78))
@@ -961,12 +961,12 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         paddingLabel.font = .systemFont(ofSize: 10)
         row3.addArrangedSubview(paddingLabel); paddingControls.append(paddingLabel)
         for (index, title) in ["None", "S", "M", "L"].enumerated() {
-            let button = NSButton(title: title, target: self, action: #selector(paddingChanged(_:)))
-            button.bezelStyle = .rounded; button.controlSize = .small; button.tag = index
+            let button = EditorBarButton(style: .labeled, title: title, target: self, action: #selector(paddingChanged(_:)))
+            button.tag = index
             row3.addArrangedSubview(button); paddingControls.append(button)
         }
-        frameButton = NSButton(checkboxWithTitle: "Window", target: self, action: #selector(frameChanged(_:)))
-        frameButton.controlSize = .small; frameButton.toolTip = "Window frame"
+        frameButton = EditorBarButton(style: .toggle, symbol: "macwindow", title: "Window", target: self, action: #selector(frameChanged(_:)))
+        frameButton.toolTip = "Window frame"
         row3.addArrangedSubview(frameButton); paddingControls.append(frameButton)
 
         topBar.addSubview(row1); topBar.addSubview(row2); topBar.addSubview(row3)
@@ -1036,7 +1036,7 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         row3.isHidden = !fillActive
         row3Height?.constant = fillActive ? 28 : 0
         for control in paddingControls { control.isHidden = !fillActive }
-        frameButton.state = canvas.document.windowFrame ? .on : .off
+        frameButton.isActive = canvas.document.windowFrame
         if fillActive { updateFillThumbnails() }
         for (index, button) in fillButtons.enumerated() {
             button.isHidden = !fillActive
@@ -1125,7 +1125,7 @@ public final class AnnotationEditorWindowController: NSWindowController, NSWindo
         canvas.needsDisplay = true; refreshChrome()
     }
     @objc private func frameChanged(_ sender: NSButton) {
-        let enabled = sender.state == .on
+        let enabled = !canvas.document.windowFrame
         canvas.document.setWindowFrame(enabled)
         if enabled { ensureFramePadding() }
         if canvas.isCropping { canvas.beginCrop() }

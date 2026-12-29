@@ -3,24 +3,25 @@ import Testing
 @testable import ClipdeckApp
 @testable import ClipdeckCore
 
+@MainActor
+private func makeEditor() -> AnnotationEditorWindowController {
+    _ = NSApplication.shared
+    let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 24,
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+    )!
+    let editor = AnnotationEditorWindowController.show(
+        image: rep.cgImage!, title: "Screenshot", settings: { ScreenshotSettings() },
+        onCommitClip: { _, _ in }, onOCRText: { _ in }, commitsUnmodifiedCopy: false, present: false
+    )
+    editor.window?.contentView?.layoutSubtreeIfNeeded()
+    return editor
+}
+
 @Suite("Editor toolbar buttons")
 @MainActor
 struct EditorBarButtonTests {
-    private func makeEditor() -> AnnotationEditorWindowController {
-        _ = NSApplication.shared
-        let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 24,
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-        )!
-        let editor = AnnotationEditorWindowController.show(
-            image: rep.cgImage!, title: "Screenshot", settings: { ScreenshotSettings() },
-            onCommitClip: { _, _ in }, onOCRText: { _ in }, commitsUnmodifiedCopy: false, present: false
-        )
-        editor.window?.contentView?.layoutSubtreeIfNeeded()
-        return editor
-    }
-
     private func buttons(in view: NSView) -> [EditorBarButton] {
         view.subviews.flatMap { ($0 as? EditorBarButton).map { [$0] } ?? buttons(in: $0) }
     }
@@ -86,5 +87,24 @@ struct EditorBarButtonTests {
         for (button, (frame, size)) in zip(all, before) {
             #expect(button.frame == frame && button.intrinsicContentSize == size, "\(button.toolTip ?? button.title) moved on hover")
         }
+    }
+}
+
+@Suite("Editor canvas padding row")
+@MainActor
+struct EditorPaddingRowTests {
+    @Test func windowFrameToggleUsesTheSharedButtonAndTracksState() throws {
+        let editor = makeEditor()
+        defer { editor.closeForTesting() }
+        func all(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(all) }
+        let views = all(editor.window!.contentView!)
+        #expect(!views.contains { ($0 as? NSButton).map { !($0 is EditorBarButton) && $0.isBordered } ?? false },
+                "editor chrome should not mix system bezels into the custom bars")
+        let frame = try #require(views.compactMap { $0 as? EditorBarButton }.first { $0.toolTip == "Window frame" })
+        #expect(!frame.isActive)
+        frame.performClick(nil)
+        #expect(frame.isActive)
+        frame.performClick(nil)
+        #expect(!frame.isActive)
     }
 }
