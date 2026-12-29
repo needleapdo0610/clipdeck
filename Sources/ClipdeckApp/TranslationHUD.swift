@@ -57,6 +57,7 @@ final class TranslationHUD: NSObject {
     private let headerOriginalButton = CardButton(title: "")
     private let copiedLabel = NSTextField(labelWithString: "已複製")
     private let root = CardRootView()
+    private var displayOptionsObserver: NSObjectProtocol?
     private var keyMonitor: Any?
     private var clickMonitor: Any?
     private var localClickMonitor: Any?
@@ -436,6 +437,14 @@ final class TranslationHUD: NSObject {
         root.layer?.cornerCurve = .continuous
         root.layer?.borderWidth = 1
         root.layer?.masksToBounds = true
+        displayOptionsObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.root.applyColors()
+                self?.syncButtonGlass()
+            }
+        }
 
         capsuleLabel.font = NordTheme.sansFont(size: 12.5, weight: .medium)
         capsuleLabel.lineBreakMode = .byTruncatingTail
@@ -581,6 +590,12 @@ final class TranslationHUD: NSObject {
         keyMonitor = nil; clickMonitor = nil; localClickMonitor = nil
     }
 
+    deinit {
+        if let displayOptionsObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(displayOptionsObserver)
+        }
+    }
+
     // MARK: Offscreen rendering for review
 
     /// Renders the progress HUD into a bitmap without showing it on screen.
@@ -705,13 +720,13 @@ final class CardRootView: NSView {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         // Same smoked surface as the Clipdeck drawer (DesignSystem smokedTint + scrim).
         effect.isHidden = true
-        // The progress HUD is floating chrome, so it uses Liquid Glass; the result card keeps a solid content surface.
+        // The progress HUD is floating chrome, so it uses Liquid Glass; the result card is fully opaque in both modes.
         let glassHUD = showsProgressGlass && progressGlass != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         progressGlass?.isHidden = !glassHUD
         if glassHUD {
             layer?.backgroundColor = NSColor.clear.cgColor
         } else {
-            layer?.backgroundColor = dark ? NSColor(calibratedRed: 0.062, green: 0.078, blue: 0.106, alpha: 0.98).cgColor : NSColor(calibratedRed: 0.965, green: 0.97, blue: 0.98, alpha: 0.97).cgColor
+            layer?.backgroundColor = dark ? NSColor(calibratedRed: 0.062, green: 0.078, blue: 0.106, alpha: 1).cgColor : NSColor(calibratedRed: 0.965, green: 0.97, blue: 0.98, alpha: 1).cgColor
         }
         layer?.borderColor = dark ? NSColor.white.withAlphaComponent(0.12).cgColor : NSColor.black.withAlphaComponent(0.10).cgColor
         // A hairline highlight along the top edge.
