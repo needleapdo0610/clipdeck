@@ -73,6 +73,7 @@ public final class ClipCardView: FirstClickView {
     public var onSaveTitle: ((String?) -> Void)?
     /// Shows the clip in the list it came from; set while a search or filter is narrowing the drawer.
     public var onJumpToOriginal: (() -> Void)?
+    public var onAddToPasteQueue: (() -> Void)?
     /// Where a global search result is saved (pinboard names or "History"); nil hides the pill.
     public var locationBadge: String? {
         didSet {
@@ -971,6 +972,7 @@ public final class ClipCardView: FirstClickView {
         }
         add("Transform  ⌘K", #selector(menuTransform))
         add("Quick Preview  Space", #selector(menuPreview))
+        if onAddToPasteQueue != nil { add("Add to Paste Queue", #selector(menuAddToQueue)) }
         if onJumpToOriginal != nil {
             add("Show in Original List  ⌘G", #selector(menuJumpToOriginal))
         }
@@ -1224,6 +1226,7 @@ public final class ClipCardView: FirstClickView {
     @objc private func menuOCRImage() { onOCRImage?() }
     @objc private func menuPaste() { onPaste?(false) }
     @objc private func menuPastePlain() { onPaste?(true) }
+    @objc private func menuAddToQueue() { onAddToPasteQueue?() }
     @objc private func menuPreview() { onPreview?() }
     @objc private func menuJumpToOriginal() { onJumpToOriginal?() }
     @objc private func menuOpen() { onOpen?() }

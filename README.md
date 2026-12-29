@@ -34,6 +34,8 @@ In Settings, enable or disable the four screenshot shortcuts and click a shortcu
 
 - **Search & Filters**: Global search across history and pinboards, combinable type/app/date filter chips, suggested filters & recent searches, `⌘F` / `Tab` keyboard search flow, and `⌘G` Jump to Original.
 
+- **Sequential Paste Queue**: Copy multiple items into a floating Liquid Glass queue (`⌥⇧⌘V`), paste sequentially with `⌘V`, reorder, reverse, undo, double-click to paste any item, or Paste All with plain-text toggle.
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |

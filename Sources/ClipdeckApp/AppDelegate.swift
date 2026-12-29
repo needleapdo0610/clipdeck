@@ -11,6 +11,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pruneTimer: Timer?
     private var monitor: ClipboardMonitor!
     private var drawer: DrawerPanelController!
+    private var pasteQueueController: PasteQueuePanelController!
     private var settingsController: SettingsWindowController?
     private var settings = ClipdeckSettings.load()
     private var captureManager: ScreenshotCaptureManager!
@@ -59,6 +60,25 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             onOpenSettings: { [weak self] in self?.openSettings() }
         )
 
+        pasteQueueController = PasteQueuePanelController()
+        pasteQueueController.onPasteClip = { [weak self] item, plain in
+            self?.drawer.pasteSingleFromQueue(item, plainText: plain)
+        }
+        pasteQueueController.onPasteAll = { [weak self] items, plain in
+            self?.drawer.pasteBulkFromQueue(items, plainText: plain)
+        }
+        drawer.onAddToPasteQueue = { [weak self] items in
+            self?.pasteQueueController.enqueueFromDrawerAndShow(items)
+        }
+        monitor.onClipCaptured = { [weak self] item in
+            self?.pasteQueueController.enqueueCaptured(item, privacyAllowed: true)
+        }
+        HotkeyManager.shared.onPasteQueue = { [weak self] in
+            guard let self else { return }
+            if self.pasteQueueController.isVisible { self.pasteQueueController.stopAndHide() }
+            else { self.pasteQueueController.startAndShow() }
+        }
+        _ = HotkeyManager.shared.updatePasteQueueHotkey(settings.pasteQueueShortcut)
         monitor.onClipsChanged = { [weak self] in
             guard let self, self.drawer.isVisible else { return }
             self.drawer.reloadData()
@@ -355,6 +375,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         center.addObserver(forName: Notification.Name("io.clipdeck.dismissDrawer"), object: nil, queue: .main) { [weak self] _ in
             self?.drawer.dismiss()
+        }
+        center.addObserver(forName: Notification.Name("io.clipdeck.showPasteQueue"), object: nil, queue: .main) { [weak self] _ in
+            self?.pasteQueueController.startAndShow()
+        }
+        center.addObserver(forName: Notification.Name("io.clipdeck.dismissPasteQueue"), object: nil, queue: .main) { [weak self] _ in
+            self?.pasteQueueController.stopAndHide()
         }
         center.addObserver(forName: Notification.Name("io.clipdeck.setSearch"), object: nil, queue: .main) { [weak self] note in
             let q = (note.object as? String) ?? ""

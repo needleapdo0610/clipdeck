@@ -15,6 +15,7 @@ public final class ClipboardMonitor: @unchecked Sendable {
     public var isPaused: Bool = false
     public var settingsProvider: () -> ClipdeckSettings
     public var onClipsChanged: (() -> Void)?
+    public var onClipCaptured: ((ClipItem) -> Void)?
 
     public init(
         store: DatabaseStore,
@@ -205,10 +206,11 @@ public final class ClipboardMonitor: @unchecked Sendable {
             htmlData: keepsFormatting ? html : nil
         )
         do {
-            try store.insertOrBump(item)
+            let saved = try store.insertOrBump(item)
             try store.prune(policy: settings.retentionPolicy, countLimit: settings.historyLimit)
             DispatchQueue.main.async { [weak self] in
                 self?.onClipsChanged?()
+                self?.onClipCaptured?(saved)
             }
         } catch {
             NSLog("Clipdeck captureText error: %@", error.localizedDescription)
@@ -237,10 +239,11 @@ public final class ClipboardMonitor: @unchecked Sendable {
             byteSize: totalBytes
         )
         do {
-            try store.insertOrBump(item)
+            let saved = try store.insertOrBump(item)
             try store.prune(policy: settings.retentionPolicy, countLimit: settings.historyLimit)
             DispatchQueue.main.async { [weak self] in
                 self?.onClipsChanged?()
+                self?.onClipCaptured?(saved)
             }
         } catch {
             NSLog("Clipdeck captureFiles error: %@", error.localizedDescription)

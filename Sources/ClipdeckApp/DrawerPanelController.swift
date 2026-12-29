@@ -27,6 +27,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     public var onCapture: ((UInt32) -> Void)?
     public var onEditImage: ((ClipItem) -> Void)?
     public var onOCRImage: ((ClipItem) -> Void)?
+    public var onAddToPasteQueue: (([ClipItem]) -> Void)?
     private let store: DatabaseStore
     private let monitor: ClipboardMonitor
     private let settingsProvider: () -> ClipdeckSettings
@@ -813,6 +814,14 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         rebuildCards()
     }
 
+    public func pasteSingleFromQueue(_ item: ClipItem, plainText: Bool) {
+        pasteItem(item, plainText: plainText)
+    }
+
+    public func pasteBulkFromQueue(_ items: [ClipItem], plainText: Bool) {
+        pasteClips(items, plainText: plainText)
+    }
+
     public func setSearchQuery(_ query: String) {
         state.searchQuery = query
         searchField.stringValue = query
@@ -1193,6 +1202,10 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         }
         card.onOpenWith = { [weak self] appURL in
             self?.openItem(item, withApplicationAt: appURL)
+        }
+        card.onAddToPasteQueue = { [weak self] in
+            guard let self else { return }
+            self.onAddToPasteQueue?(self.actionTargets(for: item))
         }
         card.onCopy = { [weak self, weak card] in
             guard let self else { return }

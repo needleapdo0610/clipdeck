@@ -10,6 +10,8 @@ public final class HotkeyManager {
     private var suspended = false
     private var lastSettings = ScreenshotSettings()
     private var onToggle: (() -> Void)?
+    public var onPasteQueue: (() -> Void)?
+    private var pasteQueueShortcut = ClipdeckSettings.defaultPasteQueueShortcut
     private var translation = TranslationSettings.load()
     private var drawerShortcut = ClipdeckSettings.defaultDrawerShortcut
     private init() {}
@@ -25,10 +27,11 @@ public final class HotkeyManager {
                 var id = EventHotKeyID()
                 guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr, id.signature == OSType(0x434C5044) else { return noErr }
                 let manager = Unmanaged<HotkeyManager>.fromOpaque(data).takeUnretainedValue()
-                DispatchQueue.main.async { if id.id == 1 { manager.onToggle?() } else { manager.onCapture?(id.id) } }
+                DispatchQueue.main.async { if id.id == 1 { manager.onToggle?() } else if id.id == 9 { manager.onPasteQueue?() } else { manager.onCapture?(id.id) } }
                 return noErr
             }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
         }
+        _ = registerPasteQueueHotkey()
         return suspended || registerDrawerHotkey()
     }
     /// Stores and registers the global shortcut that opens the drawer. Returns false only when registration failed;
@@ -91,6 +94,18 @@ public final class HotkeyManager {
         let option = UInt32(Carbon.optionKey)
         guard translation.shortcut.modifiers & option == 0 else { return }
         register(id: 8, key: translation.shortcut.keyCode, modifiers: translation.shortcut.modifiers | option)
+    }
+    @discardableResult
+    public func updatePasteQueueHotkey(_ shortcut: CaptureShortcut) -> Bool {
+        pasteQueueShortcut = shortcut
+        guard !suspended else { return true }
+        return registerPasteQueueHotkey()
+    }
+    @discardableResult
+    private func registerPasteQueueHotkey() -> Bool {
+        if let old = refs.removeValue(forKey: 9) { UnregisterEventHotKey(old) }
+        guard pasteQueueShortcut.enabled else { return true }
+        return register(id: 9, key: pasteQueueShortcut.keyCode, modifiers: pasteQueueShortcut.modifiers)
     }
     public func unregister() { refs.values.forEach { UnregisterEventHotKey($0) }; refs.removeAll(); if let handler { RemoveEventHandler(handler); self.handler = nil } }
 }
