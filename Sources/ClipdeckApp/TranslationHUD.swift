@@ -49,7 +49,7 @@ final class TranslationHUD: NSObject {
     private let swapButton = CardButton(title: "⇄")
     private let closeButton = CardButton(title: "✕")
     private let scroll = NSScrollView()
-    private let textView = NSTextView()
+    private let textView = TranslationTextView()
     private let noteLabel = NSTextField(labelWithString: "")
     private var buttonGlass: [CardButton: NSView] = [:]
     private let headerCopyButton = CardButton(title: "")
@@ -168,7 +168,9 @@ final class TranslationHUD: NSObject {
 
     /// Renders tab-separated rows as a real NSTextTable grid with hairline borders and cell padding.
     static func tableText(_ text: String, color: NSColor, dark: Bool) -> NSAttributedString {
-        let rows = text.components(separatedBy: "\n").map { $0.components(separatedBy: "\t") }
+        var rows = text.components(separatedBy: "\n").map { $0.components(separatedBy: "\t") }
+        // Ignore trailing line breaks, but preserve a final row with empty cells.
+        while rows.count > 1, rows.last == [""] { rows.removeLast() }
         let columns = rows.map(\.count).max() ?? 0
         guard columns >= 2 else {
             return NSAttributedString(string: text, attributes: [.font: NordTheme.sansFont(size: 12.5), .foregroundColor: color])
@@ -189,9 +191,10 @@ final class TranslationHUD: NSObject {
         for (r, row) in rows.enumerated() {
             for c in 0..<columns {
                 let cellText = c < row.count ? row[c] : ""
-                let block = NSTextTableBlock(table: table, startingRow: r, rowSpan: 1, startingColumn: c, columnSpan: 1)
+                let block = TranslationTableCell(table: table, startingRow: r, rowSpan: 1, startingColumn: c, columnSpan: 1)
                 block.setWidth(0.75, type: .absoluteValueType, for: .border)
                 block.setBorderColor(borderColor)
+                if c == columns - 1 { block.rightBorder = borderColor }
                 block.setWidth(8, type: .absoluteValueType, for: .padding, edge: .minX)
                 block.setWidth(8, type: .absoluteValueType, for: .padding, edge: .maxX)
                 block.setWidth(5, type: .absoluteValueType, for: .padding, edge: .minY)
@@ -204,7 +207,10 @@ final class TranslationHUD: NSObject {
                 let para = NSMutableParagraphStyle()
                 para.textBlocks = [block]
                 para.lineSpacing = 2.5
-                out.append(NSAttributedString(string: cellText + "\n", attributes: [
+                // Keep an empty final cell when the displayed text drops its final line break.
+                let isLast = r == rows.count - 1 && c == columns - 1
+                let value = isLast && cellText.isEmpty ? "\u{200B}\n" : cellText + "\n"
+                out.append(NSAttributedString(string: value, attributes: [
                     .font: r == 0 ? headerFont : bodyFont,
                     .foregroundColor: color,
                     .paragraphStyle: para
@@ -235,15 +241,21 @@ final class TranslationHUD: NSObject {
             let lines = TranslationLayout.split(shown)
             attributed = TranslationCardTypesetting.attributed(lines: lines, bodies: lines.map(\.body), style: style)
         }
-        if shown.contains("\t") {
-            textView.textStorage?.setAttributedString(Self.tableText(shown, color: style.text, dark: dark))
-        } else {
-            textView.textStorage?.setAttributedString(attributed)
+        let displayed = NSMutableAttributedString(attributedString:
+            shown.contains("\t") ? Self.tableText(shown, color: style.text, dark: dark) : attributed)
+        // A final line break creates an extra empty line, which makes the text view grow and scroll.
+        // Only the displayed copy is trimmed; copying still returns the original content.
+        while displayed.length > 0 {
+            let range = (displayed.string as NSString).rangeOfComposedCharacterSequence(at: displayed.length - 1)
+            let last = (displayed.string as NSString).substring(with: range)
+            guard last.unicodeScalars.allSatisfy({ CharacterSet.newlines.contains($0) }) else { break }
+            displayed.deleteCharacters(in: range)
         }
+        textView.textStorage?.setAttributedString(displayed)
 
         let inset: CGFloat = 16
         let headerHeight: CGFloat = 40
-        let footerHeight: CGFloat = 14
+        let footerHeight: CGFloat = inset
         let noteHeight: CGFloat = content.note == nil ? 0 : 20
         // Width follows the longest line, within limits.
         let longest = shown.components(separatedBy: "\n").map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
@@ -254,8 +266,35 @@ final class TranslationHUD: NSObject {
         func measure(_ textWidth: CGFloat) -> CGFloat {
             textView.frame = NSRect(x: 0, y: 0, width: textWidth, height: 100000)
             textView.textContainer?.containerSize = NSSize(width: textWidth, height: .greatestFiniteMagnitude)
-            if let container = textView.textContainer { textView.layoutManager?.ensureLayout(for: container) }
-            return ceil(textView.layoutManager?.usedRect(for: textView.textContainer!).height ?? 20) + 4
+            guard let container = textView.textContainer, let manager = textView.layoutManager,
+                  let storage = textView.textStorage else { return 20 }
+            manager.ensureLayout(for: container)
+
+            // Trailing newlines (including the end of a table) produce an empty extra line.
+            // Size the card to the visible content, including table borders and cell padding.
+            let text = storage.string as NSString
+            var end = text.length
+            while end > 0, CharacterSet.newlines.contains(Unicode.Scalar(text.character(at: end - 1)) ?? " ") {
+                end -= 1
+            }
+            guard end > 0 else { return 16 }
+
+            var bottom: CGFloat = 0
+            storage.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+                guard let style = value as? NSParagraphStyle else { return }
+                for block in style.textBlocks {
+                    let glyph = manager.glyphIndexForCharacter(at: range.location)
+                    if glyph < manager.numberOfGlyphs {
+                        bottom = max(bottom, manager.boundsRect(for: block, at: glyph, effectiveRange: nil).maxY)
+                    }
+                }
+            }
+            let glyphs = manager.glyphRange(forCharacterRange: NSRange(location: 0, length: end), actualCharacterRange: nil)
+            manager.enumerateLineFragments(forGlyphRange: glyphs) { rect, _, _, _, _ in
+                bottom = max(bottom, rect.maxY)
+            }
+            let scale = panel.backingScaleFactor > 0 ? panel.backingScaleFactor : 2
+            return ceil((bottom + textView.textContainerOrigin.y) * scale) / scale
         }
         var textWidth = fullTextWidth
         var textHeight = measure(textWidth)
@@ -272,7 +311,7 @@ final class TranslationHUD: NSObject {
         header.stringValue = title
         header.sizeToFit()
         grip.frame = NSRect(x: inset, y: height - headerHeight + 12, width: 10, height: 16)
-        header.frame = NSRect(x: inset + 18, y: height - headerHeight + (headerHeight - header.frame.height) / 2 - 2, width: width - 140, height: header.frame.height)
+        header.frame = NSRect(x: inset + 18, y: height - headerHeight + (headerHeight - header.frame.height) / 2, width: width - 140, height: header.frame.height)
         closeButton.frame = NSRect(x: width - inset - 28, y: height - headerHeight + 6, width: 28, height: 28)
         swapButton.frame = NSRect(x: width - inset - 60, y: height - headerHeight + 6, width: 28, height: 28)
         swapButton.isHidden = !content.canSwap
@@ -281,6 +320,7 @@ final class TranslationHUD: NSObject {
         scroll.frame = NSRect(x: inset, y: footerHeight + noteHeight, width: width - inset * 2, height: bodyHeight)
         textView.frame = NSRect(x: 0, y: 0, width: textWidth, height: max(bodyHeight, textHeight))
         scroll.hasVerticalScroller = textHeight > bodyHeight + 1
+        if textHeight <= bodyHeight + 1 { resetScrollToTop() }
 
         noteLabel.stringValue = content.note ?? ""
         noteLabel.isHidden = content.note == nil
@@ -295,7 +335,13 @@ final class TranslationHUD: NSObject {
         }
         syncButtonGlass()
         present(panel, frame: frame)
+        if textHeight <= bodyHeight + 1 { resetScrollToTop() }
         setCardBusy(false)
+    }
+
+    private func resetScrollToTop() {
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 
     private func layoutHeaderActions(width: CGFloat, height: CGFloat, headerHeight: CGFloat, inset: CGFloat, canReplace: Bool) {
@@ -310,7 +356,7 @@ final class TranslationHUD: NSObject {
         headerOriginalButton.image = NSImage(systemSymbolName: showingOriginal ? "character.bubble" : "eye", accessibilityDescription: showingOriginal ? "Show translation" : "Show original")
         headerOriginalButton.toolTip = showingOriginal ? "Show translation (O)" : "Show original (O)"
         copiedLabel.sizeToFit()
-        copiedLabel.frame.origin = NSPoint(x: headerCopyButton.frame.minX - copiedLabel.frame.width - 6, y: y + 6)
+        copiedLabel.frame.origin = NSPoint(x: headerCopyButton.frame.minX - copiedLabel.frame.width - 6, y: round(header.frame.midY - copiedLabel.frame.height / 2))
         let titleMaxWidth = max(60, (copiedLabel.isHidden ? headerCopyButton.frame.minX : copiedLabel.frame.minX) - (inset + 24))
         header.frame.size.width = min(header.frame.width, titleMaxWidth)
     }
@@ -759,4 +805,39 @@ final class DragGripView: NSView {
         }
     }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+
+private final class TranslationTableCell: NSTextTableBlock {
+    var rightBorder: NSColor?
+
+    override func drawBackground(withFrame frameRect: NSRect, in controlView: NSView?, characterRange charRange: NSRange, layoutManager layout: NSLayoutManager) {
+        guard let color = rightBorder else {
+            super.drawBackground(withFrame: frameRect, in: controlView, characterRange: charRange, layoutManager: layout)
+            return
+        }
+        let glyph = layout.glyphIndexForCharacter(at: charRange.location)
+        var bounds = layout.boundsRect(for: self, at: glyph, effectiveRange: nil)
+        guard !bounds.isEmpty else {
+            super.drawBackground(withFrame: frameRect, in: controlView, characterRange: charRange, layoutManager: layout)
+            return
+        }
+        bounds.size.width = min(bounds.width, (layout.textContainers.first?.containerSize.width ?? bounds.maxX) - bounds.minX)
+        // Draw the outer right border inside the text container so it is never clipped.
+        NSGraphicsContext.saveGraphicsState()
+        NSRect(x: bounds.minX - 4, y: bounds.minY - 4, width: bounds.width + 3, height: bounds.height + 8).clip()
+        super.drawBackground(withFrame: frameRect, in: controlView, characterRange: charRange, layoutManager: layout)
+        NSGraphicsContext.restoreGraphicsState()
+
+        NSGraphicsContext.saveGraphicsState()
+        NSRect(x: bounds.maxX - 3, y: bounds.minY - 4, width: 4, height: bounds.height + 8).clip()
+        color.setFill()
+        NSRect(x: bounds.maxX - 1, y: max(0, bounds.minY), width: 1, height: bounds.height).fill()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+}
+
+/// Keeps table borders at the edges of the text container instead of shifting the content out of view.
+private final class TranslationTextView: NSTextView {
+    override var textContainerOrigin: NSPoint { .zero }
 }
