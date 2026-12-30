@@ -35,6 +35,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
 
     private let panel: KeyableDrawerPanel
     private let glassView: GlassSurfaceView
+    private var panelHeight: NSLayoutConstraint?
     private let pinboardStack = NSStackView()
     private let filterStack = NSStackView()
     private let filterIndicator = NSView()
@@ -161,6 +162,10 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             glassView.topAnchor.constraint(equalTo: host.topAnchor),
             glassView.bottomAnchor.constraint(equalTo: host.bottomAnchor)
         ])
+        // The panel owns its height; card content must fit inside the available space.
+        let height = host.heightAnchor.constraint(equalToConstant: Self.baseHeight)
+        height.isActive = true
+        panelHeight = height
         panel.contentView = host
         panel.onKeyEvent = { [weak self] event in
             self?.handleKeyEvent(event) ?? false
@@ -618,6 +623,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
 
         let width = min(visible.width - 28, 1520)
         let height = Self.baseHeight + (filterBarHeight?.constant ?? 0)
+        panelHeight?.constant = height
         let x = visible.midX - width / 2
         let y = max(visible.minY, min(visible.minY + 14, visible.maxY - height))
         panel.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)

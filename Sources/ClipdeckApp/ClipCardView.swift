@@ -396,6 +396,8 @@ public final class ClipCardView: FirstClickView {
             body = contentBody
         }
         body.translatesAutoresizingMaskIntoConstraints = false
+        body.wantsLayer = true
+        body.clipsToBounds = true
 
         // Footer
         let footer = NSView()
@@ -794,6 +796,7 @@ public final class ClipCardView: FirstClickView {
         label.cell?.isScrollable = false
         label.cell?.truncatesLastVisibleLine = true
         label.preferredMaxLayoutWidth = 196
+        label.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         label.translatesAutoresizingMaskIntoConstraints = false
 
         box.addSubview(label)
@@ -986,6 +989,7 @@ public final class ClipCardView: FirstClickView {
         label.cell?.isScrollable = false
         label.cell?.truncatesLastVisibleLine = true
         label.preferredMaxLayoutWidth = 212
+        label.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         label.translatesAutoresizingMaskIntoConstraints = false
 
         container.addSubview(label)
