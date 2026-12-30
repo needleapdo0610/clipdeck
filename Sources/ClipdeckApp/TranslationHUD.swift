@@ -718,7 +718,6 @@ final class CardRootView: NSView {
 
     func applyColors() {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        // Same smoked surface as the Clipdeck drawer (DesignSystem smokedTint + scrim).
         effect.isHidden = true
         // The progress HUD is floating chrome, so it uses Liquid Glass; the result card is fully opaque in both modes.
         let glassHUD = showsProgressGlass && progressGlass != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency

@@ -43,13 +43,14 @@ public enum NordTheme {
 
     // MARK: - Apple macOS 27 Adaptive Liquid Glass & Elevated Surface Tokens (matching Ledge DiaPalette)
 
-    public static let smokedTint = adaptiveHex(dark: 0x161618, darkAlpha: 0.44, light: 0xFAFAFC, lightAlpha: 0.56)
-    public static let backdropScrim = adaptiveHex(dark: 0x121216, darkAlpha: 0.24, light: 0xF5F5F8, lightAlpha: 0.22)
+    // Glass alone follows the backdrop: dark glass over a bright wallpaper reaches the luminance of grey text.
+    // The scrim bounds the surface so secondary and muted text keep 4.5:1 over bright and dark wallpapers.
+    public static let backdropScrim = adaptiveHex(dark: 0x121216, darkAlpha: 0.60, light: 0xF5F5F8, lightAlpha: 0.55)
     public static let solidFallbackWindow = adaptiveHex(dark: 0x1A1A1C, light: 0xFAFAFC)
 
     public static let primaryText = adaptiveHex(dark: 0xF5F5F7, light: 0x1D1D1F)
-    public static let secondaryText = adaptiveHex(dark: 0x98989F, light: 0x66666B)
-    public static let mutedText = adaptiveHex(dark: 0x6E6E75, light: 0x8E8E93)
+    public static let secondaryText = adaptiveHex(dark: 0xE5E5EA, light: 0x38383A)
+    public static let mutedText = adaptiveHex(dark: 0xCDCDD2, light: 0x444449)
 
     public static let outerBorder = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.14, light: 0x000000, lightAlpha: 0.10)
     public static let hairline = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.08, light: 0x000000, lightAlpha: 0.07)
@@ -118,6 +119,8 @@ public enum NordTheme {
         let para = NSMutableParagraphStyle()
         para.lineSpacing = 2.0
         para.lineBreakMode = .byTruncatingTail
+        // Comments sit on the opaque code well, so they can stay dimmer than mutedText and still pass 4.5:1.
+        let commentColor = adaptiveHex(dark: 0x98989F, light: 0x66666B)
 
         for token in CodeHighlighter.tokenize(source) {
             let fg: NSColor
@@ -125,7 +128,7 @@ public enum NordTheme {
             case .plain: fg = primaryText.withAlphaComponent(0.90)
             case .keyword: fg = appleBlue
             case .string: fg = sage
-            case .comment: fg = mutedText
+            case .comment: fg = commentColor
             case .number: fg = lavender
             case .type: fg = terracotta
             }
@@ -184,17 +187,14 @@ public final class AdaptiveFillView: NSView {
 public final class GlassSurfaceView: NSView {
     public let contentContainer = NSView()
     private let cornerRadius: CGFloat
-    private let tint: NSColor
     private let scrim: NSColor
-    private var glassViewRef: NSView?
     private var fallbackVisualEffect: NSVisualEffectView?
     private let solidFallback = NSView()
     private let specularTopLine = CALayer()
     private var reduceTransparencyObserver: NSObjectProtocol?
 
-    public init(cornerRadius: CGFloat = 20, tint: NSColor = NordTheme.smokedTint, scrim: NSColor = NordTheme.backdropScrim) {
+    public init(cornerRadius: CGFloat = 20, scrim: NSColor = NordTheme.backdropScrim) {
         self.cornerRadius = cornerRadius
-        self.tint = tint
         self.scrim = scrim
         super.init(frame: .zero)
         wantsLayer = true
@@ -242,7 +242,6 @@ public final class GlassSurfaceView: NSView {
                 glass.topAnchor.constraint(equalTo: topAnchor),
                 glass.bottomAnchor.constraint(equalTo: bottomAnchor)
             ])
-            glassViewRef = glass
         } else {
             contentContainer.translatesAutoresizingMaskIntoConstraints = false
             let vfx = NSVisualEffectView()
@@ -304,16 +303,14 @@ public final class GlassSurfaceView: NSView {
 
     private func refreshAppearance() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+            let solid = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+                || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
             layer?.borderColor = NordTheme.outerBorder.cgColor
             specularTopLine.backgroundColor = NordTheme.specularTop.cgColor
             solidFallback.layer?.backgroundColor = NordTheme.solidFallbackWindow.cgColor
-            solidFallback.isHidden = !reduce
-            if #available(macOS 26.0, *), let glass = glassViewRef as? NSGlassEffectView {
-                glass.isHidden = reduce
-                glass.tintColor = nil
-            }
-            contentContainer.layer?.backgroundColor = (reduce ? NordTheme.solidFallbackWindow : NSColor.clear).cgColor
+            solidFallback.isHidden = !solid
+            // Never hide the glass: contentContainer is its contentView, so the opaque fill covers the glass instead.
+            contentContainer.layer?.backgroundColor = (solid ? NordTheme.solidFallbackWindow : scrim).cgColor
         }
     }
 }
