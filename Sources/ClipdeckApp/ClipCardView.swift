@@ -14,8 +14,14 @@ public final class ClipCardView: FirstClickView {
     private var isHovered = false
     private var isOnscreen = false
     private weak var previewImageView: NSImageView?
+    private var imageWidth: NSLayoutConstraint?
+    private var imageHeight: NSLayoutConstraint?
     private weak var textLabel: NSTextField?
     private weak var textContainer: NSView?
+    private weak var wrappedLabel: NSTextField?
+    private var linkFavicon: NSView?
+    private var wrappedText = NSAttributedString()
+    private var wrappedLayoutSize = NSSize.zero
     private weak var pasteButton: CardActionButton?
     private weak var moreButton: NSView?
 
@@ -81,9 +87,15 @@ public final class ClipCardView: FirstClickView {
             locationLabel.stringValue = locationBadge ?? ""
             locationPill.toolTip = locationBadge
             locationPill.isHidden = locationBadge == nil
+            if locationPill.isHidden {
+                NSLayoutConstraint.deactivate(locationConstraints)
+            } else {
+                NSLayoutConstraint.activate(locationConstraints)
+            }
         }
     }
     private let locationPill = NSView()
+    private var locationConstraints: [NSLayoutConstraint] = []
     private let locationLabel = NSTextField(labelWithString: "")
     private var titleField: NSTextField?
 
@@ -93,8 +105,6 @@ public final class ClipCardView: FirstClickView {
     }
 
     private static let chipRowHeight: CGFloat = 18
-    /// Image card strips and chips: dark enough for dark-resolved muted text (4.5:1) and accent icons (3:1) over a white image.
-    static let imageChromeFill = NSColor.black.withAlphaComponent(0.80)
     private var badgePill: NSView?
     private var footerView: NSView?
     private var statsLabelView: NSTextField?
@@ -104,7 +114,6 @@ public final class ClipCardView: FirstClickView {
     private var bodyTopBelowDivider: NSLayoutConstraint?
     private var bodyTopBelowChipRow: NSLayoutConstraint?
     private var swatchHeight: NSLayoutConstraint?
-    private var fileBodyLabels: [NSTextField] = []
 
     weak var dragDelegate: ClipDragDelegate?
     var isDragPlaceholder = false
@@ -172,6 +181,57 @@ public final class ClipCardView: FirstClickView {
         specularLine.frame = CGRect(x: 12, y: bounds.height - 1.0, width: max(0, bounds.width - 24), height: 0.75)
         CATransaction.commit()
         updateTextFade()
+
+        if let imageView = previewImageView, let container = imageView.superview, let image = imageView.image {
+            container.layoutSubtreeIfNeeded()
+            let area = container.bounds
+            let size = image.size
+            if area.width > 0, area.height > 0, size.width > 0, size.height > 0 {
+                // Preserve the whole picture, limiting enlargement so tiny pictures stay clear.
+                let fit = min(area.width / size.width, area.height / size.height)
+                let scale = min(fit, 2)
+                let drawn = NSSize(width: floor(size.width * scale), height: floor(size.height * scale))
+                if imageWidth?.constant != drawn.width { imageWidth?.constant = drawn.width }
+                if imageHeight?.constant != drawn.height { imageHeight?.constant = drawn.height }
+            }
+        }
+
+        if let label = wrappedLabel, let container = label.superview, label.bounds.width > 0 {
+            container.layoutSubtreeIfNeeded()
+            let top: CGFloat = item.kind == .link ? 2 : 28
+            let available = NSSize(width: label.bounds.width, height: container.bounds.height - top)
+            if available.width > 0, available.height > 0, available != wrappedLayoutSize, let cell = label.cell {
+                wrappedLayoutSize = available
+                let attributes = wrappedText.length > 0 ? wrappedText.attributes(at: 0, effectiveRange: nil) : [:]
+                let measureBounds = NSRect(x: 0, y: 0, width: available.width, height: 10000)
+
+                func fits(_ text: NSAttributedString) -> Bool {
+                    label.attributedStringValue = text
+                    return ceil(cell.cellSize(forBounds: measureBounds).height) <= available.height
+                }
+
+                if !fits(wrappedText) {
+                    let characters = Array(wrappedText.string)
+                    var low = 0
+                    var high = characters.count
+                    while low < high {
+                        let middle = (low + high + 1) / 2
+                        let length = String(characters[..<middle]).utf16.count
+                        let candidate = NSMutableAttributedString(attributedString: wrappedText.attributedSubstring(from: NSRange(location: 0, length: length)))
+                        candidate.append(NSAttributedString(string: "…", attributes: attributes))
+                        if fits(candidate) {
+                            low = middle
+                        } else {
+                            high = middle - 1
+                        }
+                    }
+                    let length = String(characters[..<low]).utf16.count
+                    let truncated = NSMutableAttributedString(attributedString: wrappedText.attributedSubstring(from: NSRange(location: 0, length: length)))
+                    truncated.append(NSAttributedString(string: "…", attributes: attributes))
+                    label.attributedStringValue = truncated
+                }
+            }
+        }
     }
 
     public override func viewDidChangeEffectiveAppearance() {
@@ -224,8 +284,7 @@ public final class ClipCardView: FirstClickView {
             badge.usesSingleLineMode = true
             badgePill.toolTip = customTitle
         } else {
-            // On image strips the accent cannot reach 4.5:1 over a light image, so only the icon keeps it.
-            let labelColor = item.kind == .image ? NordTheme.secondaryText : accent.withAlphaComponent(0.92)
+            let labelColor = accent.withAlphaComponent(0.92)
             badge.attributedStringValue = NordTheme.trackedMicroLabel(item.isGIF ? "GIF" : item.badgeLabel, color: labelColor, size: 9.0)
         }
         badge.lineBreakMode = .byTruncatingTail
@@ -234,7 +293,7 @@ public final class ClipCardView: FirstClickView {
         badgePill.addSubview(badgeIcon)
         badgePill.addSubview(badge)
         NSLayoutConstraint.activate([
-            badgeIcon.leadingAnchor.constraint(equalTo: badgePill.leadingAnchor, constant: 6),
+            badgeIcon.leadingAnchor.constraint(equalTo: badgePill.leadingAnchor),
             badgeIcon.centerYAnchor.constraint(equalTo: badgePill.centerYAnchor),
             badgeIcon.widthAnchor.constraint(equalToConstant: 12),
             badge.leadingAnchor.constraint(equalTo: badgeIcon.trailingAnchor, constant: 4),
@@ -292,41 +351,11 @@ public final class ClipCardView: FirstClickView {
         header.addSubview(badgePill)
         header.addSubview(rightStack)
 
-        var ocrPill: NSView?
-        if let ocr = item.ocrText, !ocr.isEmpty {
-            let pill = NSView()
-            pill.appearance = NSAppearance(named: .darkAqua)
-            pill.wantsLayer = true
-            pill.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
-            pill.layer?.cornerRadius = 6
-            pill.layer?.borderWidth = 0.5
-            pill.effectiveAppearance.performAsCurrentDrawingAppearance {
-                pill.layer?.borderColor = NordTheme.lavender.withAlphaComponent(0.50).cgColor
-            }
-            pill.translatesAutoresizingMaskIntoConstraints = false
-            let lbl = NSTextField(labelWithString: "OCR")
-            lbl.font = NordTheme.monoFont(size: 8.5, weight: .bold)
-            lbl.textColor = NordTheme.lavender
-            lbl.translatesAutoresizingMaskIntoConstraints = false
-            pill.addSubview(lbl)
-            header.addSubview(pill)
-            NSLayoutConstraint.activate([
-                lbl.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 5),
-                lbl.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -5),
-                lbl.topAnchor.constraint(equalTo: pill.topAnchor, constant: 1),
-                lbl.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -1),
-                pill.leadingAnchor.constraint(equalTo: badgePill.trailingAnchor, constant: 6),
-                pill.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-                pill.trailingAnchor.constraint(lessThanOrEqualTo: rightStack.leadingAnchor, constant: -6)
-            ])
-            ocrPill = pill
-        }
-
         NSLayoutConstraint.activate([
             header.heightAnchor.constraint(equalToConstant: 24),
             badgePill.leadingAnchor.constraint(equalTo: header.leadingAnchor),
             badgePill.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            badgePill.trailingAnchor.constraint(lessThanOrEqualTo: (ocrPill ?? rightStack).leadingAnchor, constant: -6),
+            badgePill.trailingAnchor.constraint(lessThanOrEqualTo: rightStack.leadingAnchor, constant: -6),
             rightStack.trailingAnchor.constraint(equalTo: header.trailingAnchor),
             rightStack.centerYAnchor.constraint(equalTo: header.centerYAnchor)
         ])
@@ -375,8 +404,9 @@ public final class ClipCardView: FirstClickView {
 
         let statsLabel = NSTextField(labelWithString: item.kind == .link ? "" : item.statsSummary)
         statsLabelView = statsLabel
-        statsLabel.font = NordTheme.monoFont(size: 9.5, weight: .regular)
+        statsLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
         statsLabel.textColor = NordTheme.mutedText
+        statsLabel.toolTip = statsLabel.stringValue.isEmpty ? nil : statsLabel.stringValue
         statsLabel.lineBreakMode = .byTruncatingTail
         statsLabel.cell?.truncatesLastVisibleLine = true
         statsLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -396,7 +426,7 @@ public final class ClipCardView: FirstClickView {
             guard let self, let moreBtn else { return }
             self.showMoreActions(from: moreBtn)
         }
-        quickActionsStack.spacing = 6
+        quickActionsStack.spacing = 4
         quickActionsStack.addArrangedSubview(pasteBtn)
         quickActionsStack.addArrangedSubview(moreBtn)
         self.pasteButton = pasteBtn
@@ -422,10 +452,14 @@ public final class ClipCardView: FirstClickView {
             locationLabel.topAnchor.constraint(equalTo: locationPill.topAnchor, constant: 1.5),
             locationLabel.bottomAnchor.constraint(equalTo: locationPill.bottomAnchor, constant: -1.5),
             locationLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 96),
-            locationPill.leadingAnchor.constraint(equalTo: statsLabel.trailingAnchor, constant: 6),
-            locationPill.trailingAnchor.constraint(lessThanOrEqualTo: quickActionsStack.leadingAnchor, constant: -6),
             locationPill.centerYAnchor.constraint(equalTo: footer.centerYAnchor)
         ])
+
+        // A hidden location badge must not take space away from the footer metadata.
+        locationConstraints = [
+            locationPill.leadingAnchor.constraint(equalTo: statsLabel.trailingAnchor, constant: 6),
+            locationPill.trailingAnchor.constraint(lessThanOrEqualTo: quickActionsStack.leadingAnchor, constant: -6)
+        ]
 
         if item.isPinned {
             let pinIcon = NSImageView()
@@ -447,10 +481,19 @@ public final class ClipCardView: FirstClickView {
         NSLayoutConstraint.activate([
             footer.heightAnchor.constraint(equalToConstant: 28),
             statsLabel.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
-            statsLabel.trailingAnchor.constraint(lessThanOrEqualTo: quickActionsStack.leadingAnchor, constant: -8),
+            statsLabel.trailingAnchor.constraint(lessThanOrEqualTo: quickActionsStack.leadingAnchor, constant: -4),
             quickActionsStack.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
             quickActionsStack.centerYAnchor.constraint(equalTo: footer.centerYAnchor)
         ])
+
+        // Keep the website icon in the header so the full-width URL aligns with other cards.
+        if let favicon = linkFavicon {
+            rightStack.insertArrangedSubview(favicon, at: 0)
+            NSLayoutConstraint.activate([
+                favicon.widthAnchor.constraint(equalToConstant: 16),
+                favicon.heightAnchor.constraint(equalToConstant: 16)
+            ])
+        }
 
         addSubview(body)
         addSubview(header)
@@ -467,43 +510,24 @@ public final class ClipCardView: FirstClickView {
             divider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             divider.heightAnchor.constraint(equalToConstant: 1),
 
-            body.leadingAnchor.constraint(equalTo: leadingAnchor, constant: item.kind == .image ? 0 : 12),
-            body.trailingAnchor.constraint(equalTo: trailingAnchor, constant: item.kind == .image ? 0 : -12),
-            body.bottomAnchor.constraint(equalTo: item.kind == .image ? bottomAnchor : footer.topAnchor, constant: item.kind == .image ? 0 : -6),
+            body.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            body.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            body.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -6),
 
             footer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             footer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             footer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9)
         ])
 
-        if item.kind == .image {
-            // Punchy meme/GIF cards: preview fills the card, chrome floats on top.
-            // The chrome is always dark, so its adaptive colours resolve for a dark surface in both modes.
-            divider.isHidden = true
-            for chrome in [header, footer] {
-                chrome.appearance = NSAppearance(named: .darkAqua)
-                chrome.wantsLayer = true
-                chrome.layer?.backgroundColor = Self.imageChromeFill.cgColor
-                chrome.layer?.cornerRadius = 8
-                chrome.layer?.cornerCurve = .continuous
-            }
-            body.topAnchor.constraint(equalTo: topAnchor).isActive = true
-        } else {
-            bodyTopBelowDivider = body.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 8)
-            bodyTopBelowChipRow = body.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 6 + Self.chipRowHeight + 6)
-        }
+        bodyTopBelowDivider = body.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 8)
+        bodyTopBelowChipRow = body.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 6 + Self.chipRowHeight + 6)
 
-        // Keyword chips (or the hover-only "Add title" hint) sit between the header and the body;
-        // on image cards they float under the header like the rest of the chrome.
-        let isImage = item.kind == .image
-        let rowTop = isImage ? header.bottomAnchor : divider.bottomAnchor
-        let rowGap: CGFloat = isImage ? 4 : 6
-        if !item.keywords.isEmpty {
-            let row = buildKeywordChipRow(dark: isImage)
-            if isImage { row.appearance = NSAppearance(named: .darkAqua) }
+        // Keyword chips and the OCR badge sit between the header divider and the body.
+        if !item.keywords.isEmpty || !(item.ocrText ?? "").isEmpty {
+            let row = buildKeywordChipRow()
             addSubview(row)
             NSLayoutConstraint.activate([
-                row.topAnchor.constraint(equalTo: rowTop, constant: rowGap),
+                row.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 6),
                 row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
                 row.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
                 row.heightAnchor.constraint(equalToConstant: Self.chipRowHeight)
@@ -539,11 +563,13 @@ public final class ClipCardView: FirstClickView {
     }
 
     /// One row of keyword chips: as many as fit the card, then "+N". Never wraps.
-    private func buildKeywordChipRow(dark: Bool) -> NSView {
+    private func buildKeywordChipRow() -> NSView {
         let font = NordTheme.sansFont(size: 9.5, weight: .medium)
         let padding: CGFloat = 10
         let spacing: CGFloat = 4
-        let available = Self.cardSize.width - 24
+        let hasOCR = !(item.ocrText ?? "").isEmpty
+        let ocrWidth = hasOCR ? ceil(("OCR" as NSString).size(withAttributes: [.font: font]).width) + padding + spacing : 0
+        let available = Self.cardSize.width - 24 - ocrWidth
         func chipWidth(_ text: String) -> CGFloat {
             ceil((text as NSString).size(withAttributes: [.font: font]).width) + padding
         }
@@ -566,29 +592,28 @@ public final class ClipCardView: FirstClickView {
         row.alignment = .centerY
         row.spacing = spacing
         row.translatesAutoresizingMaskIntoConstraints = false
-        if shown == 0 {
+        if hasOCR {
+            row.addArrangedSubview(makeChip("OCR", font: font, maxTextWidth: nil))
+        }
+        if !keywords.isEmpty && shown == 0 {
             // Even the first keyword is too long: show it truncated next to the "+N" chip.
             let maxWidth = available - overflowWidth(keywords.count - 1) - padding
-            row.addArrangedSubview(makeChip(keywords[0], font: font, dark: dark, maxTextWidth: maxWidth))
+            row.addArrangedSubview(makeChip(keywords[0], font: font, maxTextWidth: maxWidth))
             shown = 1
         } else {
             for keyword in keywords.prefix(shown) {
-                row.addArrangedSubview(makeChip(keyword, font: font, dark: dark, maxTextWidth: nil))
+                row.addArrangedSubview(makeChip(keyword, font: font, maxTextWidth: nil))
             }
         }
         if shown < keywords.count {
-            row.addArrangedSubview(makeChip("+\(keywords.count - shown)", font: font, dark: dark, maxTextWidth: nil))
+            row.addArrangedSubview(makeChip("+\(keywords.count - shown)", font: font, maxTextWidth: nil))
         }
         row.toolTip = keywords.joined(separator: ", ")
         return row
     }
 
-    private func makeChip(_ text: String, font: NSFont, dark: Bool, maxTextWidth: CGFloat?) -> NSView {
-        let chip = NSView()
-        chip.wantsLayer = true
-        chip.layer?.cornerRadius = 5
-        chip.layer?.cornerCurve = .continuous
-        chip.layer?.backgroundColor = (dark ? Self.imageChromeFill : NSColor.white.withAlphaComponent(0.09)).cgColor
+    private func makeChip(_ text: String, font: NSFont, maxTextWidth: CGFloat?) -> NSView {
+        let chip = AdaptiveFillView(fill: NordTheme.badgeFill, cornerRadius: 5)
         chip.translatesAutoresizingMaskIntoConstraints = false
         let label = NSTextField(labelWithString: text)
         label.font = font
@@ -609,14 +634,13 @@ public final class ClipCardView: FirstClickView {
         return chip
     }
 
-    /// Shows the hover hint and moves the body down when the label row is in use (non-image cards).
+    /// Shows the hover hint and moves the body down when the label row is in use.
     private func updateLabelRow() {
         let showHint = showsAddTitleAffordance && !item.hasLabels
         let hintVisible = showHint && isHovered
         addTitleHint.isHidden = !hintVisible
         // The hint covers the header's type label; the footer stays as it is.
         badgePill?.alphaValue = hintVisible ? 0 : 1
-        guard item.kind != .image else { return }
         let reserve = chipRow != nil
         if reserve {
             bodyTopBelowDivider?.isActive = false
@@ -626,7 +650,6 @@ public final class ClipCardView: FirstClickView {
             bodyTopBelowDivider?.isActive = true
         }
         swatchHeight?.constant = reserve ? 44 : 72
-        fileBodyLabels.forEach { $0.maximumNumberOfLines = reserve ? 1 : 2 }
     }
 
     /// True when the click lands on the badge pill, the keyword chips, or the visible "Add title" hint.
@@ -644,7 +667,6 @@ public final class ClipCardView: FirstClickView {
     private func beginTitleEdit(save: @escaping (String?) -> Void) {
         guard titleField == nil, let badgePill else { return }
         let field = TitleEditField(string: item.displayCustomTitle ?? "")
-        if item.kind == .image { field.appearance = NSAppearance(named: .darkAqua) }
         field.font = NordTheme.sansFont(size: 11, weight: .semibold)
         field.placeholderString = "Title"
         field.isBordered = false
@@ -786,43 +808,41 @@ public final class ClipCardView: FirstClickView {
 
     private func buildLinkBody() -> NSView {
         let container = NSView()
-        let raw = item.textContent.trimmingCharacters(in: .whitespacesAndNewlines)
-        let url = URL(string: raw)
-        let host = (item.urlHost ?? url?.host ?? raw).replacingOccurrences(of: "www.", with: "")
+        let raw = item.textContent
+        let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines))
+        let host = item.urlHost ?? url?.host ?? raw
 
         let favicon = FaviconView(host: url?.host ?? host)
         favicon.translatesAutoresizingMaskIntoConstraints = false
+        linkFavicon = favicon
 
-        let hostLabel = NSTextField(labelWithString: host)
-        hostLabel.font = NordTheme.sansFont(size: 11.5, weight: .medium)
-        hostLabel.textColor = NordTheme.secondaryText
-        hostLabel.lineBreakMode = .byTruncatingTail
-        hostLabel.translatesAutoresizingMaskIntoConstraints = false
+        let displayed = maskSecrets ? SecretMasker.maskPreview(raw).display : raw
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 2
+        para.lineBreakMode = .byCharWrapping
+        wrappedText = NSAttributedString(string: displayed, attributes: [
+            .font: NordTheme.sansFont(size: 12.5, weight: .medium),
+            .foregroundColor: NordTheme.primaryText,
+            .paragraphStyle: para
+        ])
 
         let detail = NSTextField(wrappingLabelWithString: "")
-        detail.attributedStringValue = Self.linkDetail(raw: raw, url: url, host: host)
-        detail.maximumNumberOfLines = 3
-        detail.lineBreakMode = .byTruncatingTail
+        detail.attributedStringValue = wrappedText
+        detail.maximumNumberOfLines = 0
+        detail.lineBreakMode = .byCharWrapping
         detail.cell?.wraps = true
         detail.cell?.isScrollable = false
-        detail.cell?.truncatesLastVisibleLine = true
         detail.preferredMaxLayoutWidth = 212
+        detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        detail.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         detail.translatesAutoresizingMaskIntoConstraints = false
+        detail.toolTip = displayed
+        container.toolTip = displayed
+        wrappedLabel = detail
 
-        container.addSubview(favicon)
-        container.addSubview(hostLabel)
         container.addSubview(detail)
         NSLayoutConstraint.activate([
-            favicon.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            favicon.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
-            favicon.widthAnchor.constraint(equalToConstant: 18),
-            favicon.heightAnchor.constraint(equalToConstant: 18),
-
-            hostLabel.leadingAnchor.constraint(equalTo: favicon.trailingAnchor, constant: 8),
-            hostLabel.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor),
-            hostLabel.centerYAnchor.constraint(equalTo: favicon.centerYAnchor),
-
-            detail.topAnchor.constraint(equalTo: favicon.bottomAnchor, constant: 10),
+            detail.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
             detail.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             detail.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             detail.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor)
@@ -830,81 +850,58 @@ public final class ClipCardView: FirstClickView {
         return container
     }
 
-    /// The path (and query) of a link, with the path emphasized; falls back to the title when there is no path.
-    static func linkDetail(raw: String, url: URL?, host: String) -> NSAttributedString {
-        let para = NSMutableParagraphStyle()
-        para.lineSpacing = 3
-        para.lineBreakMode = .byTruncatingTail
-        var path = ""
-        if let url {
-            path = url.path
-            if let q = url.query, !q.isEmpty { path += "?" + q }
-            if let f = url.fragment, !f.isEmpty { path += "#" + f }
-        }
-        if path.isEmpty || path == "/" {
-            // Nothing beyond the domain: don't repeat it.
-            let title = ""
-            return NSAttributedString(string: title, attributes: [
-                .font: NordTheme.monoFont(size: 11.5, weight: .regular),
-                .foregroundColor: NordTheme.secondaryText,
-                .paragraphStyle: para
-            ])
-        }
-        let decoded = path.removingPercentEncoding ?? path
-        return NSAttributedString(string: decoded, attributes: [
-            .font: NordTheme.sansFont(size: 13, weight: .semibold),
-            .foregroundColor: NordTheme.primaryText,
-            .paragraphStyle: para
-        ])
-    }
-
     private func buildImageBody() -> NSView {
+        // The picture sits directly on the card surface; layout() sizes it to the picture itself.
         let container = NSView()
-        container.wantsLayer = true
-        container.layer?.cornerRadius = 9
-        container.layer?.cornerCurve = .continuous
-        container.layer?.masksToBounds = true
-        container.layer?.backgroundColor = NordTheme.codeWellFill.cgColor
-        container.layer?.borderWidth = 0.75
-        container.layer?.borderColor = NordTheme.hairline.cgColor
-
         let imgView = NSImageView()
         previewImageView = imgView
         imgView.imageScaling = .scaleProportionallyUpOrDown
-        // The image's pixel size must not become a minimum size: otherwise a tall image
-        // pushes the card, and Auto Layout grows the drawer window past its fixed height.
-        for axis in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
-            imgView.setContentCompressionResistancePriority(.defaultLow, for: axis)
-            imgView.setContentHuggingPriority(.defaultLow, for: axis)
-        }
+        imgView.wantsLayer = true
+        imgView.layer?.cornerRadius = 6
+        imgView.layer?.cornerCurve = .continuous
+        imgView.layer?.masksToBounds = true
         imgView.animates = item.isGIF
         imgView.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(imgView)
-
+        let width = imgView.widthAnchor.constraint(equalToConstant: 0)
+        let height = imgView.heightAnchor.constraint(equalToConstant: 0)
+        imageWidth = width
+        imageHeight = height
         NSLayoutConstraint.activate([
-            imgView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            imgView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            imgView.topAnchor.constraint(equalTo: container.topAnchor),
-            imgView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+            imgView.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            imgView.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            width, height
         ])
 
         // GIFs load the original file so NSImageView can animate every frame.
         if let path = item.isGIF ? item.imagePath : (item.thumbnailPath ?? item.imagePath) {
-            if !item.isGIF, let cached = MediaCache.shared.cachedThumbnail(path: path) {
-                imgView.image = cached
-            } else if item.isGIF {
-                MediaCache.shared.loadThumbnail(path: path) { [weak self, weak imgView] img in
-                    guard let self, let imgView else { return }
-                    imgView.image = img
+            MediaCache.shared.loadThumbnail(path: path) { [weak self, weak imgView] img in
+                guard let self, let imgView, let img else { return }
+                imgView.image = img
+                if self.item.isGIF {
                     imgView.animates = self.isOnscreen && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
                 }
-            } else {
-                MediaCache.shared.loadThumbnail(path: path) { [weak imgView] img in
-                    imgView?.image = img
+                // A hairline separates opaque white or black pictures from the card.
+                // Transparent pictures keep their own outline without a surrounding rectangle.
+                var opaque = true
+                if let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                   ![CGImageAlphaInfo.none, .noneSkipFirst, .noneSkipLast].contains(cg.alphaInfo),
+                   let sample = CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 64,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                    sample.draw(cg, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+                    if let data = sample.data {
+                        let pixels = data.bindMemory(to: UInt8.self, capacity: 16 * 64)
+                        for pixel in 0..<256 where pixels[pixel * 4 + 3] < 250 {
+                            opaque = false
+                            break
+                        }
+                    }
                 }
+                imgView.layer?.borderWidth = opaque ? 0.75 : 0
+                self.updateBorderAndFill()
+                self.needsLayout = true
             }
         }
-
         return container
     }
 
@@ -917,38 +914,55 @@ public final class ClipCardView: FirstClickView {
         iv.imageScaling = .scaleProportionallyDown
         iv.translatesAutoresizingMaskIntoConstraints = false
 
-        let nameLabel = NSTextField(wrappingLabelWithString: item.title)
+        let nameLabel = NSTextField(labelWithString: item.title)
         nameLabel.font = NordTheme.sansFont(size: 12.5, weight: .semibold)
         nameLabel.textColor = NordTheme.primaryText
-        nameLabel.maximumNumberOfLines = 2
+        nameLabel.maximumNumberOfLines = 1
         nameLabel.lineBreakMode = .byTruncatingMiddle
+        nameLabel.toolTip = item.title
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let pathLabel = NSTextField(wrappingLabelWithString: item.subtitle)
-        pathLabel.font = NordTheme.monoFont(size: 9.8, weight: .regular)
-        pathLabel.textColor = NordTheme.secondaryText
-        pathLabel.maximumNumberOfLines = 2
-        pathLabel.lineBreakMode = .byTruncatingHead
+        let fullPath = item.filePaths.isEmpty ? item.subtitle : item.filePaths.joined(separator: "\n")
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 2
+        para.lineBreakMode = .byCharWrapping
+        wrappedText = NSAttributedString(string: fullPath, attributes: [
+            .font: NordTheme.monoFont(size: 10.5, weight: .regular),
+            .foregroundColor: NordTheme.secondaryText,
+            .paragraphStyle: para
+        ])
+        let pathLabel = NSTextField(wrappingLabelWithString: "")
+        pathLabel.attributedStringValue = wrappedText
+        pathLabel.maximumNumberOfLines = 0
+        pathLabel.lineBreakMode = .byCharWrapping
+        pathLabel.cell?.wraps = true
+        pathLabel.cell?.isScrollable = false
+        pathLabel.preferredMaxLayoutWidth = 212
+        pathLabel.toolTip = fullPath
+        pathLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        pathLabel.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         pathLabel.translatesAutoresizingMaskIntoConstraints = false
+        wrappedLabel = pathLabel
+        container.toolTip = fullPath
 
         container.addSubview(iv)
         container.addSubview(nameLabel)
         container.addSubview(pathLabel)
-        fileBodyLabels = [nameLabel, pathLabel]
-
         NSLayoutConstraint.activate([
-            iv.topAnchor.constraint(equalTo: container.topAnchor, constant: 4),
+            iv.topAnchor.constraint(equalTo: container.topAnchor),
             iv.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            iv.widthAnchor.constraint(equalToConstant: 36),
-            iv.heightAnchor.constraint(equalToConstant: 36),
+            iv.widthAnchor.constraint(equalToConstant: 20),
+            iv.heightAnchor.constraint(equalToConstant: 20),
 
-            nameLabel.topAnchor.constraint(equalTo: iv.bottomAnchor, constant: 10),
-            nameLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            nameLabel.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 8),
             nameLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            nameLabel.centerYAnchor.constraint(equalTo: iv.centerYAnchor),
 
-            pathLabel.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 4),
+            pathLabel.topAnchor.constraint(equalTo: iv.bottomAnchor, constant: 8),
             pathLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            pathLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor)
+            pathLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            pathLabel.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor)
         ])
         return container
     }
@@ -1354,15 +1368,11 @@ public final class ClipCardView: FirstClickView {
             multiSelectBadge.isHidden = !isMultiSelected
             multiSelectBadge.contentTintColor = NordTheme.appleBlue
             shortcutPill?.isHidden = isMultiSelected || index >= 9
-            // Pills on an image strip follow the strip's dark appearance, not the card's. Subviews' effectiveAppearance
-            // still holds the old value while this runs from viewDidChangeEffectiveAppearance, so name it directly.
-            let pillAppearance = item.kind == .image ? NSAppearance(named: .darkAqua)! : effectiveAppearance
-            pillAppearance.performAsCurrentDrawingAppearance {
-                for pill in [shortcutPill, locationPill].compactMap({ $0 }) {
-                    pill.layer?.backgroundColor = NordTheme.badgeFill.cgColor
-                    pill.layer?.borderColor = NordTheme.hairline.cgColor
-                }
+            for pill in [shortcutPill, locationPill].compactMap({ $0 }) {
+                pill.layer?.backgroundColor = NordTheme.badgeFill.cgColor
+                pill.layer?.borderColor = NordTheme.hairline.cgColor
             }
+            previewImageView?.layer?.borderColor = NordTheme.mutedText.withAlphaComponent(0.35).cgColor
 
             layer?.shadowColor = NordTheme.shadowTint.cgColor
             if isSelected || isMultiSelected {

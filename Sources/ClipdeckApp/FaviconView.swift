@@ -20,7 +20,7 @@ final class FaviconView: NSView {
         let letter = self.host.first(where: { $0.isLetter || $0.isNumber }).map { String($0).uppercased() } ?? "@"
         monogram.stringValue = letter
         monogram.font = NordTheme.sansFont(size: 10.5, weight: .semibold)
-        monogram.textColor = NordTheme.frostCyan
+        monogram.textColor = NordTheme.primaryText
         monogram.translatesAutoresizingMaskIntoConstraints = false
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.translatesAutoresizingMaskIntoConstraints = false
@@ -40,8 +40,23 @@ final class FaviconView: NSView {
             self.imageView.image = image
             self.imageView.isHidden = false
             self.monogram.isHidden = true
-            self.layer?.backgroundColor = NSColor.clear.cgColor
+            // A light tile keeps dark website icons, such as GitHub's, visible in dark mode.
+            self.hasWebsiteIcon = true
+            self.updateIconBackground()
         }
+    }
+
+    private var hasWebsiteIcon = false
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateIconBackground()
+    }
+
+    private func updateIconBackground() {
+        guard hasWebsiteIcon else { return }
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        layer?.backgroundColor = (dark ? NSColor(srgbRed: 0.93, green: 0.93, blue: 0.94, alpha: 1) : NSColor.clear).cgColor
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }

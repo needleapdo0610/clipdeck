@@ -1927,8 +1927,8 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
     }
 
     /// Plain-text copies, and every copy while "paste plain text by default" is on, carry only the string.
-    private func copyItem(_ item: ClipItem, plainText: Bool = false) {
-        let pb = NSPasteboard.general
+    func copyItem(_ item: ClipItem, plainText: Bool = false, pasteboard: NSPasteboard = .general) {
+        let pb = pasteboard
         monitor.suppressNextCapture()
         pb.clearContents()
         let includesRichText = !plainText && !settingsProvider().pastePlainTextByDefault

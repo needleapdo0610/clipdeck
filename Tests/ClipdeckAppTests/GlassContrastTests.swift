@@ -122,14 +122,12 @@ struct GlassContrastTests {
         return window
     }
 
-    /// Image and GIF cards float their header, footer, keyword chips and OCR pill on the image itself.
-    /// A white screenshot is the worst case for the dark strips; a black image checks nothing went dark-on-dark.
+    /// Image and GIF cards use the same solid surface as the other cards, whatever the picture contains.
     @Test func imageCardChromeReadsOverWhiteAndBlackImages() {
         _ = NSApplication.shared
         let backdrops = [("white image", RGB(r: 255, g: 255, b: 255)), ("black image", RGB(r: 0, g: 0, b: 0))]
         for path in ["missing.png", "missing.gif"] {
             for appearance in [NSAppearance.Name.aqua, .darkAqua] {
-                var ratiosByTitle: [String: [String: [String: CGFloat]]] = [:]
                 for customTitle in [nil, "Receipt"] as [String?] {
                     let item = ClipItem(
                         kind: .image, contentHash: path, textContent: "", title: "shot", imagePath: path,
@@ -141,24 +139,20 @@ struct GlassContrastTests {
                     let window = hostWindow(appearance, card)
                     for (name, backdrop) in backdrops {
                         let context = "\(appearance.rawValue) \(path) title=\(customTitle ?? "none") on \(name)"
-                        ratiosByTitle[customTitle ?? "none", default: [:]][name] = expectReadable(card, over: backdrop, context)
+                        let surface = resolve(NordTheme.cardIdle, NSAppearance(named: appearance)!)
+                        expectReadable(card, over: surface.rgb, context)
+                    }
+                    for view in descendants(of: card) where ["now", "⌘1", "OCR", "invoice"].contains((view as? NSTextField)?.stringValue ?? "") {
+                        #expect(view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == appearance)
                     }
                     window.contentView = nil
-                }
-                // Secondary still reads as secondary on the same strip: primary title > secondary type label > muted time.
-                let typeLabel = path.hasSuffix(".gif") ? "GIF" : "IMAGE"
-                for (name, _) in backdrops {
-                    let primary = ratiosByTitle["Receipt"]?[name]?["Receipt"] ?? 0
-                    let secondary = ratiosByTitle["none"]?[name]?[typeLabel] ?? 0
-                    let muted = ratiosByTitle["none"]?[name]?["now"] ?? 0
-                    #expect(primary > secondary && secondary > muted, "\(appearance.rawValue) \(path) on \(name) hierarchy \(primary) \(secondary) \(muted)")
                 }
             }
         }
     }
 
     /// Layer colours are resolved once per call, so pills must re-resolve when the card's appearance changes
-    /// or the card is reattached; pills on image strips must stay dark whatever the card's appearance.
+    /// or the card is reattached.
     @Test func cardPillLayersFollowAppearanceChangesAndReuse() {
         _ = NSApplication.shared
         func shortcutPill(_ card: ClipCardView) -> NSView {
@@ -178,17 +172,16 @@ struct GlassContrastTests {
             let firstSlot = ClipCardSlotView(clipID: "a")
             let window = hostWindow(.aqua, firstSlot)
             firstSlot.attach(card)
-            let stripName: (NSAppearance.Name) -> NSAppearance.Name = { card === image ? .darkAqua : $0 }
-            expectPillMatches(card, stripName(.aqua), "light")
+            expectPillMatches(card, .aqua, "light")
 
             window.appearance = NSAppearance(named: .darkAqua)
-            expectPillMatches(card, stripName(.darkAqua), "after switching to dark")
+            expectPillMatches(card, .darkAqua, "after switching to dark")
 
             let secondSlot = ClipCardSlotView(clipID: "b")
             let otherWindow = hostWindow(.aqua, secondSlot)
             firstSlot.detach()
             secondSlot.attach(card)
-            expectPillMatches(card, stripName(.aqua), "reattached in a light window")
+            expectPillMatches(card, .aqua, "reattached in a light window")
             expectReadable(card, over: RGB(r: 255, g: 255, b: 255), "reattached \(card.item.kind)")
             window.contentView = nil
             otherWindow.contentView = nil

@@ -42,7 +42,11 @@ public final class QuickPreviewPanelController {
             return img.size
         }
         let hasOCR = image != nil && !(item.ocrText?.isEmpty ?? true)
-        let screen = NSScreen.screens.first { $0.frame.intersects(drawerFrame) } ?? NSScreen.main
+        // The drawer extends 2pt below its display, which can overlap the display underneath.
+        let drawerCenter = NSPoint(x: drawerFrame.midX, y: drawerFrame.midY)
+        let screen = NSScreen.screens.first { $0.frame.contains(drawerCenter) }
+            ?? NSScreen.screens.first { $0.frame.intersects(drawerFrame) }
+            ?? NSScreen.main
         let visibleFrame = screen?.visibleFrame ?? NSRect(x: drawerFrame.minX, y: drawerFrame.minY, width: max(drawerFrame.width, 640), height: drawerFrame.height + 524)
         let rect = QuickPreviewLayout.frame(imageSize: imageSize, extraContentHeight: hasOCR ? 64 : 0, drawerFrame: drawerFrame, visibleFrame: visibleFrame)
 

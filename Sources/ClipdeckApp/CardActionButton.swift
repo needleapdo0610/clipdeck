@@ -47,9 +47,9 @@ final class CardActionButton: FirstClickView {
             addSubview(label)
             titleLabel = label
             constraints += [
-                iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+                iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
                 label.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 4),
-                label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+                label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
                 label.centerYAnchor.constraint(equalTo: centerYAnchor)
             ]
         } else {

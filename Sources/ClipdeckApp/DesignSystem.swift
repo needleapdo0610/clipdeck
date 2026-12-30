@@ -86,7 +86,7 @@ public enum NordTheme {
     public static let terracotta = adaptiveHex(dark: 0xFF9F0A, light: 0xD97706)
     public static let sage = adaptiveHex(dark: 0x30D158, light: 0x1E8E3E)
     public static let amber = adaptiveHex(dark: 0xFFD60A, light: 0xB45309)
-    public static let lavender = adaptiveHex(dark: 0xBF5AF2, light: 0x9333EA)
+    public static let lavender = adaptiveHex(dark: 0xDA8FFF, light: 0x7E22CE)
 
     public static func accent(for kind: ClipKind) -> NSColor {
         switch kind {
