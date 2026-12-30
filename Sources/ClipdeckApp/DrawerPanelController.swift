@@ -379,7 +379,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         docView.heightAnchor.constraint(equalTo: scrollView.heightAnchor).isActive = true
 
         emptyLabel.font = NordTheme.sansFont(size: 13, weight: .medium)
-        emptyLabel.textColor = NordTheme.mutedText
+        emptyLabel.textColor = NordTheme.glassPlaceholder
         emptyLabel.isHidden = true
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
 

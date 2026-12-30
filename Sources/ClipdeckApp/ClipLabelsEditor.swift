@@ -210,7 +210,7 @@ final class ClipLabelsEditorController: NSObject, NSTextFieldDelegate {
         content.translatesAutoresizingMaskIntoConstraints = false
 
         let header = NSTextField(labelWithString: "")
-        header.attributedStringValue = NordTheme.trackedMicroLabel("TITLE & KEYWORDS", color: NordTheme.mutedText, size: 9.5)
+        header.attributedStringValue = NordTheme.trackedMicroLabel("TITLE & KEYWORDS", color: NordTheme.glassPlaceholder, size: 9.5)
 
         configure(titleField, placeholder: "Title", size: 13, weight: .semibold)
         configure(keywordField, placeholder: "Add keywords, separated by commas", size: 11.5, weight: .regular)
@@ -222,7 +222,7 @@ final class ClipLabelsEditorController: NSObject, NSTextFieldDelegate {
 
         let hint = NSTextField(labelWithString: "⏎ Save   ·   Esc Cancel")
         hint.font = NordTheme.monoFont(size: 9.5, weight: .regular)
-        hint.textColor = NordTheme.mutedText
+        hint.textColor = NordTheme.glassPlaceholder
 
         for view in [header, titleBox, chipsView, keywordBox, hint] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -265,7 +265,7 @@ final class ClipLabelsEditorController: NSObject, NSTextFieldDelegate {
         field.cell?.wraps = false
         field.placeholderAttributedString = NSAttributedString(
             string: placeholder,
-            attributes: [.foregroundColor: NordTheme.mutedText, .font: NordTheme.sansFont(size: size, weight: .regular)]
+            attributes: [.foregroundColor: NordTheme.glassPlaceholder, .font: NordTheme.sansFont(size: size, weight: .regular)]
         )
         field.delegate = self
         field.translatesAutoresizingMaskIntoConstraints = false

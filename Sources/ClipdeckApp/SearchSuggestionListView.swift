@@ -50,6 +50,8 @@ final class SearchSuggestionListView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
+        // The list is always dark, so its adaptive text colours must resolve for a dark surface in light mode too.
+        appearance = NSAppearance(named: .darkAqua)
         wantsLayer = true
         layer?.backgroundColor = NSColor(calibratedRed: 0.12, green: 0.13, blue: 0.16, alpha: 0.98).cgColor
         layer?.cornerRadius = 10

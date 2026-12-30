@@ -43,9 +43,9 @@ public enum NordTheme {
 
     // MARK: - Apple macOS 27 Adaptive Liquid Glass & Elevated Surface Tokens (matching Ledge DiaPalette)
 
-    // Glass alone follows the backdrop, so the scrim is the lightest that keeps glassForeground at 4.5:1 text
-    // and 3:1 icons on every pill state even with a pure white (dark) or pure black (light) backdrop.
-    public static let backdropScrim = adaptiveHex(dark: 0x000000, darkAlpha: 0.65, light: 0xFFFFFF, lightAlpha: 0.52)
+    // Native glass already darkens or lightens the backdrop. These alphas were calibrated from screen captures
+    // so the weakest glass text, including active and hovered pills, is about 7:1 over pure white (dark) or pure black (light).
+    public static let backdropScrim = adaptiveHex(dark: 0x000000, darkAlpha: 0.51, light: 0xFFFFFF, lightAlpha: 0.32)
     public static let solidFallbackWindow = adaptiveHex(dark: 0x1A1A1C, light: 0xFAFAFC)
     public static let glassForeground = adaptiveHex(dark: 0xFFFFFF, light: 0x000000)
     public static let glassPlaceholder = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.85, light: 0x000000, lightAlpha: 0.85)
@@ -90,12 +90,12 @@ public enum NordTheme {
 
     public static func accent(for kind: ClipKind) -> NSColor {
         switch kind {
-        case .text: return adaptiveHex(dark: 0x98989F, light: 0x66666B)
-        case .code: return adaptiveHex(dark: 0xFF9F0A, light: 0xD97706)
-        case .link: return appleBlue
+        case .text: return adaptiveHex(dark: 0xB8B8C0, light: 0x55555A)
+        case .code: return adaptiveHex(dark: 0xFF9F0A, light: 0x9A4D00)
+        case .link: return adaptiveHex(dark: 0x64B5FF, light: 0x0058C4)
         case .image: return lavender
-        case .color: return adaptiveHex(dark: 0xFF375F, light: 0xE11D48)
-        case .file: return sage
+        case .color: return adaptiveHex(dark: 0xFF6B8A, light: 0xB8123A)
+        case .file: return adaptiveHex(dark: 0x30D158, light: 0x146C2E)
         }
     }
 

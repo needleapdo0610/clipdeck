@@ -15,6 +15,7 @@ public enum FloatingToast {
             panel.level = .statusBar; panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
             panel.ignoresMouseEvents = true; panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             let view = NSView(frame: NSRect(origin: .zero, size: size)); view.wantsLayer = true
+            view.appearance = NSAppearance(named: .darkAqua)
             view.layer?.backgroundColor = NSColor(calibratedRed: 0.18, green: 0.20, blue: 0.25, alpha: 0.97).cgColor
             view.layer?.cornerRadius = 19
             label.frame.origin = NSPoint(x: 16, y: (size.height-label.frame.height)/2)

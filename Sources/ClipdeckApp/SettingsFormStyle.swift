@@ -437,7 +437,7 @@ final class SettingsSidebarRowView: NSView {
             if isSelected {
                 layer?.backgroundColor = NordTheme.appleBlue.withAlphaComponent(0.18).cgColor
                 titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
-                titleLabel.textColor = NordTheme.appleBlue
+                titleLabel.textColor = NordTheme.primaryText
             } else if isHovered {
                 layer?.backgroundColor = NordTheme.pillHoverFill.cgColor
                 titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .medium)

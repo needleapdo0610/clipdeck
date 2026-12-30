@@ -93,6 +93,8 @@ public final class ClipCardView: FirstClickView {
     }
 
     private static let chipRowHeight: CGFloat = 18
+    /// Image card strips and chips: dark enough for dark-resolved muted text (4.5:1) and accent icons (3:1) over a white image.
+    static let imageChromeFill = NSColor.black.withAlphaComponent(0.80)
     private var badgePill: NSView?
     private var footerView: NSView?
     private var statsLabelView: NSTextField?
@@ -222,7 +224,9 @@ public final class ClipCardView: FirstClickView {
             badge.usesSingleLineMode = true
             badgePill.toolTip = customTitle
         } else {
-            badge.attributedStringValue = NordTheme.trackedMicroLabel(item.isGIF ? "GIF" : item.badgeLabel, color: accent.withAlphaComponent(0.92), size: 9.0)
+            // On image strips the accent cannot reach 4.5:1 over a light image, so only the icon keeps it.
+            let labelColor = item.kind == .image ? NordTheme.secondaryText : accent.withAlphaComponent(0.92)
+            badge.attributedStringValue = NordTheme.trackedMicroLabel(item.isGIF ? "GIF" : item.badgeLabel, color: labelColor, size: 9.0)
         }
         badge.lineBreakMode = .byTruncatingTail
         badge.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -264,10 +268,8 @@ public final class ClipCardView: FirstClickView {
         do {
             let shortcutPill = FirstClickView()
             shortcutPill.wantsLayer = true
-            shortcutPill.layer?.backgroundColor = NordTheme.badgeFill.cgColor
             shortcutPill.layer?.cornerRadius = 5
             shortcutPill.layer?.borderWidth = 0.5
-            shortcutPill.layer?.borderColor = NordTheme.hairline.cgColor
             shortcutPill.translatesAutoresizingMaskIntoConstraints = false
 
             let sc = NSTextField(labelWithString: "⌘\(index + 1)")
@@ -293,11 +295,14 @@ public final class ClipCardView: FirstClickView {
         var ocrPill: NSView?
         if let ocr = item.ocrText, !ocr.isEmpty {
             let pill = NSView()
+            pill.appearance = NSAppearance(named: .darkAqua)
             pill.wantsLayer = true
             pill.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
             pill.layer?.cornerRadius = 6
             pill.layer?.borderWidth = 0.5
-            pill.layer?.borderColor = NordTheme.lavender.withAlphaComponent(0.50).cgColor
+            pill.effectiveAppearance.performAsCurrentDrawingAppearance {
+                pill.layer?.borderColor = NordTheme.lavender.withAlphaComponent(0.50).cgColor
+            }
             pill.translatesAutoresizingMaskIntoConstraints = false
             let lbl = NSTextField(labelWithString: "OCR")
             lbl.font = NordTheme.monoFont(size: 8.5, weight: .bold)
@@ -401,10 +406,8 @@ public final class ClipCardView: FirstClickView {
         footer.addSubview(quickActionsStack)
 
         locationPill.wantsLayer = true
-        locationPill.layer?.backgroundColor = NordTheme.badgeFill.cgColor
         locationPill.layer?.cornerRadius = 5
         locationPill.layer?.borderWidth = 0.5
-        locationPill.layer?.borderColor = NordTheme.hairline.cgColor
         locationPill.translatesAutoresizingMaskIntoConstraints = false
         locationPill.isHidden = true
         locationLabel.font = NordTheme.sansFont(size: 9.0, weight: .medium)
@@ -475,10 +478,12 @@ public final class ClipCardView: FirstClickView {
 
         if item.kind == .image {
             // Punchy meme/GIF cards: preview fills the card, chrome floats on top.
+            // The chrome is always dark, so its adaptive colours resolve for a dark surface in both modes.
             divider.isHidden = true
             for chrome in [header, footer] {
+                chrome.appearance = NSAppearance(named: .darkAqua)
                 chrome.wantsLayer = true
-                chrome.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.48).cgColor
+                chrome.layer?.backgroundColor = Self.imageChromeFill.cgColor
                 chrome.layer?.cornerRadius = 8
                 chrome.layer?.cornerCurve = .continuous
             }
@@ -495,6 +500,7 @@ public final class ClipCardView: FirstClickView {
         let rowGap: CGFloat = isImage ? 4 : 6
         if !item.keywords.isEmpty {
             let row = buildKeywordChipRow(dark: isImage)
+            if isImage { row.appearance = NSAppearance(named: .darkAqua) }
             addSubview(row)
             NSLayoutConstraint.activate([
                 row.topAnchor.constraint(equalTo: rowTop, constant: rowGap),
@@ -509,6 +515,7 @@ public final class ClipCardView: FirstClickView {
         hintLabel.font = NordTheme.sansFont(size: 10, weight: .medium)
         hintLabel.textColor = NordTheme.secondaryText
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
+        addTitleHint.appearance = NSAppearance(named: .darkAqua)
         addTitleHint.wantsLayer = true
         addTitleHint.layer?.cornerRadius = 5
         // Opaque so the hint stays legible when it floats over the card body on hover.
@@ -581,7 +588,7 @@ public final class ClipCardView: FirstClickView {
         chip.wantsLayer = true
         chip.layer?.cornerRadius = 5
         chip.layer?.cornerCurve = .continuous
-        chip.layer?.backgroundColor = (dark ? NSColor.black.withAlphaComponent(0.55) : NSColor.white.withAlphaComponent(0.09)).cgColor
+        chip.layer?.backgroundColor = (dark ? Self.imageChromeFill : NSColor.white.withAlphaComponent(0.09)).cgColor
         chip.translatesAutoresizingMaskIntoConstraints = false
         let label = NSTextField(labelWithString: text)
         label.font = font
@@ -637,6 +644,7 @@ public final class ClipCardView: FirstClickView {
     private func beginTitleEdit(save: @escaping (String?) -> Void) {
         guard titleField == nil, let badgePill else { return }
         let field = TitleEditField(string: item.displayCustomTitle ?? "")
+        if item.kind == .image { field.appearance = NSAppearance(named: .darkAqua) }
         field.font = NordTheme.sansFont(size: 11, weight: .semibold)
         field.placeholderString = "Title"
         field.isBordered = false
@@ -1346,6 +1354,15 @@ public final class ClipCardView: FirstClickView {
             multiSelectBadge.isHidden = !isMultiSelected
             multiSelectBadge.contentTintColor = NordTheme.appleBlue
             shortcutPill?.isHidden = isMultiSelected || index >= 9
+            // Pills on an image strip follow the strip's dark appearance, not the card's. Subviews' effectiveAppearance
+            // still holds the old value while this runs from viewDidChangeEffectiveAppearance, so name it directly.
+            let pillAppearance = item.kind == .image ? NSAppearance(named: .darkAqua)! : effectiveAppearance
+            pillAppearance.performAsCurrentDrawingAppearance {
+                for pill in [shortcutPill, locationPill].compactMap({ $0 }) {
+                    pill.layer?.backgroundColor = NordTheme.badgeFill.cgColor
+                    pill.layer?.borderColor = NordTheme.hairline.cgColor
+                }
+            }
 
             layer?.shadowColor = NordTheme.shadowTint.cgColor
             if isSelected || isMultiSelected {
