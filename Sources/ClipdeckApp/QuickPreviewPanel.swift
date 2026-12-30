@@ -69,7 +69,7 @@ public final class QuickPreviewPanelController {
         let content = glass.contentContainer
 
         let titleLbl = NSTextField(labelWithString: "")
-        titleLbl.attributedStringValue = NordTheme.trackedMicroLabel("\(item.isGIF ? "GIF" : item.badgeLabel) · \(item.statsSummary)", size: 10)
+        titleLbl.attributedStringValue = NordTheme.trackedMicroLabel("\(item.isGIF ? "GIF" : item.badgeLabel) · \(item.statsSummary)", color: NordTheme.glassForeground, size: 10)
         titleLbl.translatesAutoresizingMaskIntoConstraints = false
 
         let pasteBtn = CapsulePillButton(title: "Paste ⏎", accentHex: item.kind.accentHex, mono: true, fontSize: 10.5)

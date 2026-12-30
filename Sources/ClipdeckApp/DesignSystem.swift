@@ -43,10 +43,12 @@ public enum NordTheme {
 
     // MARK: - Apple macOS 27 Adaptive Liquid Glass & Elevated Surface Tokens (matching Ledge DiaPalette)
 
-    // Glass alone follows the backdrop: dark glass over a bright wallpaper reaches the luminance of grey text.
-    // The scrim bounds the surface so secondary and muted text keep 4.5:1 over bright and dark wallpapers.
-    public static let backdropScrim = adaptiveHex(dark: 0x121216, darkAlpha: 0.60, light: 0xF5F5F8, lightAlpha: 0.55)
+    // Glass alone follows the backdrop, so the scrim is the lightest that keeps glassForeground at 4.5:1 text
+    // and 3:1 icons on every pill state even with a pure white (dark) or pure black (light) backdrop.
+    public static let backdropScrim = adaptiveHex(dark: 0x000000, darkAlpha: 0.65, light: 0xFFFFFF, lightAlpha: 0.52)
     public static let solidFallbackWindow = adaptiveHex(dark: 0x1A1A1C, light: 0xFAFAFC)
+    public static let glassForeground = adaptiveHex(dark: 0xFFFFFF, light: 0x000000)
+    public static let glassPlaceholder = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.85, light: 0x000000, lightAlpha: 0.85)
 
     public static let primaryText = adaptiveHex(dark: 0xF5F5F7, light: 0x1D1D1F)
     public static let secondaryText = adaptiveHex(dark: 0xE5E5EA, light: 0x38383A)
@@ -70,9 +72,9 @@ public enum NordTheme {
         light: { NSColor(srgbRed: 0.14, green: 0.20, blue: 0.34, alpha: 0.14) }
     )
 
-    public static let pillContainerFill = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.07, light: 0x000000, lightAlpha: 0.045)
+    public static let pillContainerFill = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.05, light: 0x000000, lightAlpha: 0.045)
     public static let pillContainerBorder = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.12, light: 0x000000, lightAlpha: 0.08)
-    public static let pillActiveFill = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.16, light: 0xFFFFFF, lightAlpha: 0.92)
+    public static let pillActiveFill = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.12, light: 0xFFFFFF, lightAlpha: 0.92)
     public static let pillActiveBorder = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.24, light: 0x000000, lightAlpha: 0.12)
     public static let pillHoverFill = adaptiveHex(dark: 0xFFFFFF, darkAlpha: 0.10, light: 0x000000, lightAlpha: 0.065)
 
@@ -378,7 +380,7 @@ public final class CapsulePillButton: FirstClickView {
 
         label.stringValue = title
         label.font = mono ? NordTheme.monoFont(size: fontSize, weight: .medium) : NordTheme.sansFont(size: fontSize, weight: .medium)
-        label.textColor = NordTheme.primaryText
+        label.textColor = NordTheme.glassForeground
         label.lineBreakMode = .byTruncatingTail
         label.translatesAutoresizingMaskIntoConstraints = false
 
@@ -486,23 +488,18 @@ public final class CapsulePillButton: FirstClickView {
             if isDropTargeted {
                 layer?.backgroundColor = NordTheme.appleBlue.withAlphaComponent(0.24).cgColor
                 layer?.borderColor = NordTheme.appleBlue.withAlphaComponent(0.90).cgColor
-                label.textColor = NordTheme.primaryText
             } else if isSelected && selectionDrawnExternally {
                 layer?.backgroundColor = NSColor.clear.cgColor
                 layer?.borderColor = NSColor.clear.cgColor
-                label.textColor = NordTheme.primaryText
             } else if isSelected {
                 layer?.backgroundColor = NordTheme.pillActiveFill.cgColor
                 layer?.borderColor = NordTheme.pillActiveBorder.cgColor
-                label.textColor = NordTheme.primaryText
             } else if isHovered {
                 layer?.backgroundColor = NordTheme.pillHoverFill.cgColor
                 layer?.borderColor = NordTheme.pillContainerBorder.cgColor
-                label.textColor = NordTheme.primaryText
             } else {
                 layer?.backgroundColor = NSColor.clear.cgColor
                 layer?.borderColor = NSColor.clear.cgColor
-                label.textColor = NordTheme.secondaryText
             }
         }
     }
@@ -544,7 +541,7 @@ public final class CircularGlassButton: FirstClickView {
         let cfg = NSImage.SymbolConfiguration(pointSize: iconPointSize, weight: .medium)
         iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: tooltip)?.withSymbolConfiguration(cfg)
         originalImage = iconView.image
-        iconView.contentTintColor = NordTheme.secondaryText
+        iconView.contentTintColor = NordTheme.glassForeground
         iconView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(iconView)
 
@@ -601,7 +598,7 @@ public final class CircularGlassButton: FirstClickView {
             layer?.backgroundColor = (isHovered ? NordTheme.pillActiveFill : NordTheme.pillContainerFill).cgColor
             layer?.borderColor = (isHovered ? NordTheme.pillActiveBorder : NordTheme.pillContainerBorder).cgColor
             if !isShowingCopied {
-                iconView.contentTintColor = isHovered ? NordTheme.primaryText : NordTheme.secondaryText
+                iconView.contentTintColor = NordTheme.glassForeground
             }
         }
     }

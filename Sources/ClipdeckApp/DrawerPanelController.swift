@@ -216,17 +216,17 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         let searchIcon = NSImageView()
         let searchCfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
         searchIcon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "Search")?.withSymbolConfiguration(searchCfg)
-        searchIcon.contentTintColor = NordTheme.mutedText
+        searchIcon.contentTintColor = NordTheme.glassForeground
         searchIcon.translatesAutoresizingMaskIntoConstraints = false
 
         searchField.isBordered = false
         searchField.drawsBackground = false
         searchField.focusRingType = .none
         searchField.font = NordTheme.sansFont(size: 12, weight: .regular)
-        searchField.textColor = NordTheme.primaryText
+        searchField.textColor = NordTheme.glassForeground
         searchField.placeholderAttributedString = NSAttributedString(
             string: "Search clips & OCR…",
-            attributes: [.foregroundColor: NordTheme.mutedText, .font: NordTheme.sansFont(size: 11.5)]
+            attributes: [.foregroundColor: NordTheme.glassPlaceholder, .font: NordTheme.sansFont(size: 11.5)]
         )
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
@@ -284,7 +284,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         ])
 
         countLabel.font = NordTheme.monoFont(size: 10.5, weight: .medium)
-        countLabel.textColor = NordTheme.mutedText
+        countLabel.textColor = NordTheme.glassForeground
         countLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let settingsBtn = CircularGlassButton(symbolName: "gearshape", size: 28, iconPointSize: 12, tooltip: "Settings (⌘,)")
@@ -386,7 +386,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
         // Bottom Keyboard Hint Bar
         let hintLabel = NSTextField(labelWithString: "⏎ Paste   ·   ⇧⏎ Plain   ·   ⌘1–9 Quick   ·   Space Preview   ·   ⌘F Search   ·   ⌘K Transform   ·   ⌘R Title   ·   ⌘E Edit   ·   ⌘N New   ·   ⌫ Delete   ·   Esc Close")
         hintLabel.font = NordTheme.monoFont(size: 9.5, weight: .regular)
-        hintLabel.textColor = NordTheme.secondaryText
+        hintLabel.textColor = NordTheme.glassForeground
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
 
         // Active search filters: one compact row under the top bar, shown only while a filter is set.
@@ -688,7 +688,7 @@ public final class DrawerPanelController: NSObject, NSTextFieldDelegate {
             let clearBtn = NSButton(title: "Clear", target: self, action: #selector(clearAllSearchFilters))
             clearBtn.isBordered = false
             clearBtn.font = NordTheme.sansFont(size: 10.5, weight: .medium)
-            clearBtn.contentTintColor = NordTheme.secondaryText
+            clearBtn.contentTintColor = NordTheme.glassForeground
             filterBar.addArrangedSubview(clearBtn)
         }
         filterBarContainer.isHidden = !showBar
@@ -2571,12 +2571,12 @@ private final class FilterChipView: NSView {
         layer?.borderColor = NordTheme.hairline.cgColor
         let label = NSTextField(labelWithString: title)
         label.font = NordTheme.sansFont(size: 10.5, weight: .medium)
-        label.textColor = NordTheme.primaryText
+        label.textColor = NordTheme.glassForeground
         label.translatesAutoresizingMaskIntoConstraints = false
         let close = NSButton(title: "×", target: self, action: #selector(handleRemove))
         close.isBordered = false
         close.font = NordTheme.sansFont(size: 11, weight: .semibold)
-        close.contentTintColor = NordTheme.secondaryText
+        close.contentTintColor = NordTheme.glassForeground
         close.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         addSubview(close)
